@@ -18,16 +18,16 @@
     "prepare": "cd .. && npx --prefix segment_reporting lefthook install && node segment_reporting/scripts/fix-hooks.mjs"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
+    "@axe-core/playwright": "^4.14.1",
     "@rollup/plugin-node-resolve": "^16.0.3",
     "@rollup/plugin-terser": "^1.0.2",
-    "chart.js": "4.6.1",
+    "chart.js": "4.6.2",
     "esbuild": "^0.28.2",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-no-unsanitized": "^4.1.5",
-    "html-validate": "^11.21.1",
-    "lefthook": "^2.2.2",
-    "rollup": "^4.68.7",
+    "html-validate": "^11.23.0",
+    "lefthook": "^2.2.4",
+    "rollup": "^4.68.9",
     "sharp": "^0.35.5"
   }
 }
