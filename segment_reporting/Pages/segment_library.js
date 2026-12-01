@@ -904,7 +904,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
 
             helpers.showLoading();
 
-            helpers.apiCall('bulk_set_credits_end', 'POST', JSON.stringify({
+            helpers.apiCall('bulk_set_credits_from_end', 'POST', JSON.stringify({
                 ItemIds: movie.ItemId,
                 OffsetTicks: 0
             }))

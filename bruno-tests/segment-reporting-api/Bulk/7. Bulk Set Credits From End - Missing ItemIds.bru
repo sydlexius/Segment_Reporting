@@ -1,11 +1,11 @@
 meta {
-  name: Bulk Set Credits End - Missing ItemIds (Should Fail)
+  name: Bulk Set Credits From End - Missing ItemIds (Should Fail)
   type: http
   seq: 7
 }
 
 post {
-  url: {{baseUrl}}/emby/segment_reporting/bulk_set_credits_end
+  url: {{baseUrl}}/emby/segment_reporting/bulk_set_credits_from_end
   body: none
   auth: none
 }
@@ -15,7 +15,7 @@ headers {
 }
 
 docs {
-  ## Bulk Set Credits End - Validation Test
+  ## Bulk Set Credits From End - Validation Test
 
   Tests that omitting the required `ItemIds` parameter returns an error.
 

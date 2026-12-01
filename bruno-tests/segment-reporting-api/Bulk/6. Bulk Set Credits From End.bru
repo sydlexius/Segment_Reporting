@@ -1,11 +1,11 @@
 meta {
-  name: Bulk Set Credits End
+  name: Bulk Set Credits From End
   type: http
   seq: 6
 }
 
 post {
-  url: {{baseUrl}}/emby/segment_reporting/bulk_set_credits_end?ItemIds={{sampleItemId}}&OffsetTicks=300000000
+  url: {{baseUrl}}/emby/segment_reporting/bulk_set_credits_from_end?ItemIds={{sampleItemId}}&OffsetTicks=300000000
   body: none
   auth: none
 }
@@ -19,7 +19,7 @@ assert {
 }
 
 tests {
-  test("bulk_set_credits_end reports counts", function() {
+  test("bulk_set_credits_from_end reports counts", function() {
     const b = res.getBody();
     expect(b).to.have.property("succeeded");
     expect(b).to.have.property("failed");
@@ -27,7 +27,7 @@ tests {
 }
 
 docs {
-  ## Bulk Set Credits End
+  ## Bulk Set Credits From End
 
   Sets CreditsStart to (runtime - offset) for specified items.
   Useful for batch-setting credits markers at a fixed offset from the end.
