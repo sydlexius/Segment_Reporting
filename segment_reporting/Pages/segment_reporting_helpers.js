@@ -460,28 +460,140 @@ function segmentReportingRegisterChartCleanup(view, getChart, setChart) {
     });
 }
 
-var segmentReportingCreditsDetectorCache = null;
+// ── EmbyCredits ("Credits Detector") integration ──
+//
+// EmbyCredits answers most failures with HTTP 200 and a { Success: false, Message } body,
+// so every call goes through segmentReportingCheckCreditsDetectorResult to turn that into a
+// rejection. Movies need EmbyCredits 2.9.3.3+: its ProcessEpisode endpoint rejects movies
+// ("Item is not an episode"); 2.9.3.3 added a separate, batched DetectMovies endpoint.
 
-function segmentReportingCheckCreditsDetector() {
-    if (segmentReportingCreditsDetectorCache !== null) {
-        return Promise.resolve(segmentReportingCreditsDetectorCache);
+var SEGMENT_REPORTING_EMBYCREDITS_MOVIES_MIN = '2.9.3.3';
+var segmentReportingCreditsDetectorInfoPromise = null;
+
+function segmentReportingCompareVersions(a, b) {
+    var pa = String(a || '').split('.');
+    var pb = String(b || '').split('.');
+    var n = Math.max(pa.length, pb.length);
+    for (var i = 0; i < n; i++) {
+        var x = parseInt(pa[i], 10) || 0;
+        var y = parseInt(pb[i], 10) || 0;
+        if (x !== y) return x < y ? -1 : 1;
+    }
+    return 0;
+}
+
+function segmentReportingCheckCreditsDetectorResult(result) {
+    if (result && typeof result === 'object' && result.Success === false) {
+        throw new Error(result.Message || 'EmbyCredits reported a failure');
+    }
+    return result;
+}
+
+// Resolves { available, version, supportsMovies }. Cached for the page lifetime.
+// Reads the installed plugin list for the version; if that is not readable, falls back to
+// probing an EmbyCredits route (available, version unknown, movies treated as unsupported).
+function segmentReportingGetCreditsDetectorInfo() {
+    if (segmentReportingCreditsDetectorInfoPromise) {
+        return segmentReportingCreditsDetectorInfoPromise;
     }
 
-    var url = ApiClient.getUrl('CreditsDetector/GetAllSeries');
-    return ApiClient.ajax({ type: 'GET', url: url, dataType: 'json' })
-        .then(function () {
-            segmentReportingCreditsDetectorCache = true;
-            return true;
+    function probe() {
+        var url = ApiClient.getUrl('CreditsDetector/GetAllSeries');
+        return ApiClient.ajax({ type: 'GET', url: url, dataType: 'json' })
+            .then(function () { return { available: true, version: null, supportsMovies: false }; })
+            .catch(function () { return { available: false, version: null, supportsMovies: false }; });
+    }
+
+    // Only a real /Plugins answer is final. The probe fallback cannot see the version, so it
+    // is never cached: one failed /Plugins read must not pin "no movie support" (or "not
+    // installed") for the whole page session.
+    function uncached(info) {
+        segmentReportingCreditsDetectorInfoPromise = null;
+        return info;
+    }
+
+    segmentReportingCreditsDetectorInfoPromise = ApiClient.getJSON(ApiClient.getUrl('Plugins'))
+        .then(function (plugins) {
+            var match = (plugins || []).filter(function (p) {
+                return p && (p.ConfigurationFileName === 'EmbyCredits.xml' || p.Name === 'Credits Detector');
+            })[0];
+            if (!match) {
+                return { available: false, version: null, supportsMovies: false };
+            }
+            return {
+                available: true,
+                version: match.Version || null,
+                supportsMovies: !!match.Version &&
+                    segmentReportingCompareVersions(match.Version, SEGMENT_REPORTING_EMBYCREDITS_MOVIES_MIN) >= 0
+            };
         })
-        .catch(function () {
-            segmentReportingCreditsDetectorCache = false;
-            return false;
+        .catch(function (err) {
+            console.error('Segment Reporting: /Plugins lookup failed, probing EmbyCredits instead', err);
+            return probe().then(uncached);
         });
+
+    return segmentReportingCreditsDetectorInfoPromise;
+}
+
+function segmentReportingCheckCreditsDetector() {
+    return segmentReportingGetCreditsDetectorInfo().then(function (info) { return info.available; });
 }
 
 function segmentReportingCreditsDetectorCall(endpoint, queryParams) {
     var url = ApiClient.getUrl('CreditsDetector/' + endpoint, queryParams || {});
-    return ApiClient.ajax({ type: 'POST', url: url, dataType: 'json' });
+    return ApiClient.ajax({ type: 'POST', url: url, dataType: 'json' })
+        .then(segmentReportingCheckCreditsDetectorResult);
+}
+
+function segmentReportingMoviesUnsupportedMessage(info) {
+    return 'Movie credits detection needs EmbyCredits ' + SEGMENT_REPORTING_EMBYCREDITS_MOVIES_MIN +
+        ' or newer' + (info && info.version ? ' (installed: ' + info.version + ')' : '') + '.';
+}
+
+// Starts ONE EmbyCredits movie run for all ids. EmbyCredits refuses a second movie run while
+// one is in progress, so movies must never be sent one call per item.
+function segmentReportingDetectMovieCredits(movieIds) {
+    return segmentReportingGetCreditsDetectorInfo().then(function (info) {
+        if (!info.supportsMovies) {
+            throw new Error(segmentReportingMoviesUnsupportedMessage(info));
+        }
+        return ApiClient.ajax({
+            type: 'POST',
+            url: ApiClient.getUrl('CreditsDetector/DetectMovies'),
+            contentType: 'application/json',
+            dataType: 'json',
+            data: JSON.stringify({
+                MovieIds: movieIds.map(String),
+                LibraryId: null,
+                DryRun: false,
+                Debug: false,
+                SkipExistingMarkers: false,
+                IgnoreFailureMarkers: false
+            })
+        }).then(segmentReportingCheckCreditsDetectorResult);
+    });
+}
+
+// Resolves [{ id, name, type }] for a mix of id strings and row objects. Row objects that
+// already carry ItemType skip the lookup; the rest are resolved in one /Items request.
+function segmentReportingResolveItemTypes(items) {
+    var resolved = items.map(function (item) {
+        var isObj = item && typeof item === 'object';
+        var id = String(isObj ? item.ItemId : item);
+        return { id: id, name: isObj ? (item.ItemName || id) : id, type: isObj ? (item.ItemType || null) : null };
+    });
+    var unknown = resolved.filter(function (r) { return !r.type; }).map(function (r) { return r.id; });
+    if (unknown.length === 0) return Promise.resolve(resolved);
+
+    return ApiClient.getJSON(ApiClient.getUrl('Items', { Ids: unknown.join(','), Fields: 'Type' }))
+        .then(function (data) {
+            var types = {};
+            ((data && data.Items) || []).forEach(function (i) { types[String(i.Id)] = i.Type; });
+            resolved.forEach(function (r) {
+                if (!r.type) r.type = types[r.id] || 'Episode';
+            });
+            return resolved;
+        });
 }
 
 var segmentReportingPreferencesCache = null;
@@ -582,17 +694,19 @@ function segmentReportingApplyTableStyles(tableElement) {
 }
 
 function segmentReportingWithButtonLoading(btn, workingText, promise) {
-    var span = btn.querySelector('span');
-    var original = span.textContent;
+    // Buttons with a <span> label swap only the span; plain-text buttons (the row "Actions"
+    // buttons) swap their own text. Assuming a span threw on those buttons.
+    var label = btn.querySelector('span') || btn;
+    var original = label.textContent;
     btn.disabled = true;
-    span.textContent = workingText;
+    label.textContent = workingText;
     return promise.then(function (result) {
         btn.disabled = false;
-        span.textContent = original;
+        label.textContent = original;
         return result;
     }).catch(function (err) {
         btn.disabled = false;
-        span.textContent = original;
+        label.textContent = original;
         throw err;
     });
 }
@@ -748,26 +862,52 @@ function segmentReportingBulkDetectCredits(items) {
     var failed = 0;
     var errors = [];
 
-    var chain = Promise.resolve();
-    items.forEach(function (item) {
-        var itemId = typeof item === 'string' ? item : item.ItemId;
-        var itemName = typeof item === 'string' ? item : (item.ItemName || item.ItemId);
-        chain = chain.then(function () {
-            return segmentReportingCreditsDetectorCall('ProcessEpisode', { ItemId: itemId })
-                .then(function () { succeeded++; })
-                .catch(function (err) {
-                    failed++;
-                    errors.push(itemName + ': ' + (err.message || 'failed'));
-                });
-        });
-    });
+    return Promise.all([segmentReportingResolveItemTypes(items), segmentReportingGetCreditsDetectorInfo()])
+        .then(function (res) {
+            var resolved = res[0];
+            var info = res[1];
+            var movies = resolved.filter(function (r) { return r.type === 'Movie'; });
+            var episodes = resolved.filter(function (r) { return r.type !== 'Movie'; });
 
-    return chain.then(function () {
-        segmentReportingHideLoading();
-        var result = { succeeded: succeeded, failed: failed, errors: errors };
-        segmentReportingShowBulkResult('Credits detection queued', result);
-        return result;
-    });
+            // Episodes: one ProcessEpisode call each (EmbyCredits queues them).
+            var chain = Promise.resolve();
+            episodes.forEach(function (ep) {
+                chain = chain.then(function () {
+                    return segmentReportingCreditsDetectorCall('ProcessEpisode', { ItemId: ep.id })
+                        .then(function () { succeeded++; })
+                        .catch(function (err) {
+                            failed++;
+                            errors.push(ep.name + ': ' + (err.message || 'failed'));
+                        });
+                });
+            });
+
+            // Movies: one batched DetectMovies call, or a clear per-movie reason if unsupported.
+            return chain.then(function () {
+                if (movies.length === 0) return null;
+                if (!info.supportsMovies) {
+                    var reason = segmentReportingMoviesUnsupportedMessage(info);
+                    movies.forEach(function (m) { failed++; errors.push(m.name + ': ' + reason); });
+                    return null;
+                }
+                return segmentReportingDetectMovieCredits(movies.map(function (m) { return m.id; }))
+                    .then(function () { succeeded += movies.length; })
+                    .catch(function (err) {
+                        failed += movies.length;
+                        errors.push(movies.length + ' movie(s): ' + (err.message || 'failed'));
+                    });
+            });
+        })
+        .catch(function (err) {
+            failed = items.length - succeeded;
+            errors.push(err.message || 'Credits detection failed');
+        })
+        .then(function () {
+            segmentReportingHideLoading();
+            var result = { succeeded: succeeded, failed: failed, errors: errors };
+            segmentReportingShowBulkResult('Credits detection queued', result);
+            return result;
+        });
 }
 
 // ── Dropdown menu infrastructure (shared by series + custom query pages) ──
@@ -1839,7 +1979,9 @@ function getSegmentReportingHelpers() {
         guardButton: segmentReportingGuardButton,
         createSegmentChart: segmentReportingCreateSegmentChart,
         checkCreditsDetector: segmentReportingCheckCreditsDetector,
+        getCreditsDetectorInfo: segmentReportingGetCreditsDetectorInfo,
         creditsDetectorCall: segmentReportingCreditsDetectorCall,
+        detectMovieCredits: segmentReportingDetectMovieCredits,
         loadPreferences: segmentReportingLoadPreferences,
         invalidatePreferencesCache: segmentReportingInvalidatePreferencesCache,
         getPreference: segmentReportingGetPreference,

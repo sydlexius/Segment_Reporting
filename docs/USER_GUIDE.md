@@ -119,7 +119,10 @@ anywhere on the row to drill into that library.
 
 If the [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin is
 installed, each row also has a **Detect Credits** button that finds all items
-missing credits in that library and queues detection for them.
+missing credits in that library and queues detection for them. Movies in the
+library are included only with EmbyCredits 2.9.3.3 or newer; with an older
+version the movies are listed as failed with that reason, and episodes still
+run.
 
 ### Sync Status and Actions
 
@@ -212,8 +215,9 @@ dropdown with the following operations:
   markers. Greyed out when the movie has no markers of that type.
 - **Set Credits to End** - places the Credits Start marker at the movie's
   runtime endpoint.
-- **Detect Credits** - queues credits detection for the movie. Only visible
-  when [EmbyCredits](https://github.com/faush01/EmbyCredits) is installed.
+- **Detect Credits** - starts credits detection for the movie. Only visible
+  when [EmbyCredits](https://github.com/faush01/EmbyCredits) 2.9.3.3 or newer
+  is installed (older versions cannot detect credits in movies).
 
 ### Mixed Libraries
 
@@ -622,7 +626,11 @@ supports:
 - **Row checkboxes** - select rows for bulk operations
 - **Per-row Actions menu** - when the query includes an `ItemId` column, each
   row shows an **Actions** button with options for Edit, Adjust timing, Delete
-  (with Intros / Credits / Both submenu), Set Credits to End, and Detect Credits
+  (with Intros / Credits / Both submenu), Set Credits to End, and Detect Credits.
+  Detect Credits needs the EmbyCredits plugin and asks you to confirm first. On
+  movie rows it needs EmbyCredits 2.9.3.3 or newer: if the query includes the
+  `ItemType` column, the option is hidden on movie rows with an older
+  EmbyCredits; otherwise pressing it reports the version requirement instead
 - **Inline editing** - if the results include segment timestamp columns, you
   can edit values directly in the results table
 - **Bulk actions** - delete or set credits to end for selected rows
@@ -816,6 +824,14 @@ to run.
   [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin is installed
   and running on the same Emby server. Install EmbyCredits separately if you
   want automatic credits detection.
+- On movies, **Detect Credits** additionally needs EmbyCredits 2.9.3.3 or
+  newer. Update EmbyCredits from the Emby plugin catalog to get it.
+
+**"Detect Credits" reports a failure with a message from EmbyCredits**
+
+- The message is EmbyCredits' own reason (for example, a movie detection run
+  is already in progress, or the media file could not be found). Fix the cause
+  or wait for the running detection to finish, then try again.
 
 **Charts or tables look broken after an update**
 
