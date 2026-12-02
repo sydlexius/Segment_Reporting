@@ -15,14 +15,19 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const HELPERS = path.join(here, '../../segment_reporting/Pages/segment_reporting_helpers.js');
 const SOURCE = readFileSync(HELPERS, 'utf8');
 
-function load(routes) {
+function load(routes, source = SOURCE) {
   const calls = [];
+  const versionChecks = [];
+  const reloads = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
     // The helpers file checks for stale cached JS on load, but only when the build has stamped
     // the plugin version in. Answer that check as "up to date" and keep it out of `calls`, so
     // these tests behave the same on the source file and on a built one (#263 review).
-    if (method === 'GET' && p === 'segment_reporting/version') return Promise.resolve({ version: null });
+    if (method === 'GET' && p === 'segment_reporting/version') {
+      versionChecks.push(url);
+      return Promise.resolve({ version: null });
+    }
     calls.push({ method, path: p, url, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
     if (r === undefined) return Promise.reject(new Error(`unrouted ${method} ${p}`));
@@ -48,17 +53,17 @@ function load(routes) {
     window: {},
     sessionStorage: { getItem: () => null, setItem() {} },
     localStorage: { getItem: () => null, setItem() {} },
-    location: { reload() {} },
+    location: { reload() { reloads.push(1); } },
     setTimeout, clearTimeout,
   };
   vm.createContext(sandbox);
-  vm.runInContext(SOURCE, sandbox, { filename: 'segment_reporting_helpers.js' });
+  vm.runInContext(source, sandbox, { filename: 'segment_reporting_helpers.js' });
   // Capture toasts instead of rendering them.
   sandbox.segmentReportingShowSuccess = (m) => messages.success.push(m);
   sandbox.segmentReportingShowError = (m) => messages.error.push(m);
   sandbox.segmentReportingShowLoading = () => {};
   sandbox.segmentReportingHideLoading = () => {};
-  return { h: sandbox.getSegmentReportingHelpers(), calls, messages, sandbox };
+  return { h: sandbox.getSegmentReportingHelpers(), calls, messages, sandbox, versionChecks, reloads };
 }
 
 const PLUGINS = (version) => [
@@ -271,20 +276,33 @@ test('bulkDetectCredits: an empty Items response sends nothing at all', async ()
   assert.equal(calls.filter((c) => c.path.startsWith('CreditsDetector/')).length, 0);
 });
 
-// The fixture must work on a BUILT helpers file too (version stamped in), as CI produces.
-test('helpers load cleanly when the build has stamped the plugin version in', async () => {
-  const stamped = SOURCE.replace("SEGMENT_REPORTING_PLUGIN_VERSION = '__PLUGIN_VERSION__'", "SEGMENT_REPORTING_PLUGIN_VERSION = '1.5.0.1'");
-  assert.notEqual(stamped, SOURCE, 'the version placeholder must exist in the source');
-  const original = SOURCE;
-  const ctx = vm.createContext({
-    ApiClient: { getUrl: (p) => `/emby/${p}`, ajax: () => Promise.resolve({ version: '1.5.0.1' }), getJSON: () => Promise.resolve({}) },
-    console: { error() {}, warn() {}, log() {} },
-    window: {}, document: { querySelector: () => null },
-    sessionStorage: { getItem: () => null, setItem() {} }, location: { reload() { throw new Error('must not reload'); } },
-    setTimeout, clearTimeout,
-  });
-  vm.runInContext(stamped, ctx, { filename: 'segment_reporting_helpers.js' });
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal(typeof ctx.getSegmentReportingHelpers, 'function');
-  assert.equal(original, SOURCE);
+// The fixture must work on a BUILT helpers file too (version stamped in, as CI produces).
+// SOURCE may itself be built (minified, already stamped), so stamp only when the placeholder
+// is still there, and accept either quoting style.
+const STAMPED_VERSION = /SEGMENT_REPORTING_PLUGIN_VERSION\s*=\s*["'](?!__)[^"']+["']/;
+function stamped(source) {
+  return source.replace(/(["'])__PLUGIN_VERSION__\1/, "'1.5.0.1'");
+}
+
+test('the shared fixture answers the load-time version check on a stamped helpers file', async () => {
+  const src = stamped(SOURCE);
+  assert.match(src, STAMPED_VERSION, 'the input must carry a stamped version');
+  const { h, calls, versionChecks, reloads } = load({
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'GET Items': { Items: [{ Id: '1', Type: 'Episode' }] },
+    'POST CreditsDetector/ProcessEpisode': { Success: true },
+  }, src);
+  const r = await h.bulkDetectCredits(['1']);
+  await new Promise((res) => setTimeout(res, 5));
+  assert.equal(r.succeeded, 1);
+  assert.equal(versionChecks.length, 1, 'a stamped file checks the version once on load');
+  assert.equal(calls.some((c) => c.path === 'segment_reporting/version'), false, 'kept out of calls');
+  assert.equal(reloads.length, 0, 'an up-to-date answer must not reload the page');
+});
+
+test('an unstamped (source) helpers file makes no version check', async () => {
+  if (STAMPED_VERSION.test(SOURCE)) return; // running against a built file: covered above
+  const { versionChecks } = load({});
+  await new Promise((res) => setTimeout(res, 5));
+  assert.equal(versionChecks.length, 0);
 });
