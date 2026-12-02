@@ -28,6 +28,6 @@
     "html-validate": "^11.23.0",
     "lefthook": "^2.2.4",
     "rollup": "^4.68.9",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   }
 }
