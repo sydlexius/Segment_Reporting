@@ -27,6 +27,15 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var selectedRows = {};
         var creditsDetectorAvailable = false;
         var creditsDetectorMovies = false;
+
+        // Re-read the detector (cached on success; a failed /Plugins read is not cached, so this
+        // retries it) and update the menu flags. Called at page show and whenever a row menu opens.
+        function refreshDetectorFlags() {
+            return helpers.getCreditsDetectorInfo().then(function (info) {
+                creditsDetectorAvailable = info.available;
+                creditsDetectorMovies = info.supportsMovies;
+            });
+        }
         var listenersAttached = false;
 
         // ===== COLUMN AUTO-DETECTION =====
@@ -2505,10 +2514,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             helpers.loadPreferences();
             loadQueries();
 
-            helpers.getCreditsDetectorInfo().then(function (info) {
-                creditsDetectorAvailable = info.available;
-                creditsDetectorMovies = info.supportsMovies;
-            });
+            refreshDetectorFlags();
 
             if (!listenersAttached) {
                 listenersAttached = true;
@@ -2569,7 +2575,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                         if (target.classList.contains('btn-actions')) {
                             e.stopPropagation();
                             var actionsTr = target.closest('tr');
-                            if (actionsTr) showActionsMenu(actionsTr, target);
+                            // Refresh the detector flags first (instant when cached, a retry when
+                            // the last /Plugins read failed) so recovered movie support shows.
+                            if (actionsTr) {
+                                refreshDetectorFlags().then(function () { showActionsMenu(actionsTr, target); });
+                            }
                             return;
                         }
 

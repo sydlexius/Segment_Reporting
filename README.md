@@ -11,7 +11,7 @@ Documentation site: **https://sydlexius.github.io/Segment_Reporting/** (User Gui
 - **Interactive Dashboard** - Overview charts showing segment coverage per library, with breadcrumb drill-down navigation into libraries, series, and episodes
 - **Library Browsing** - Browse series and movies with segment coverage stats, sortable columns, and filtering by segment status (missing intros, missing credits, has intro, has credits, etc.)
 - **Series Detail** - Season/episode grid with per-season intro and credits coverage percentages, expandable accordions, and search
-- **Movie Support** - Movie libraries display a flat table with inline segment timestamps; mixed libraries show both series and movies. Note: there is currently no automated detection mechanism for movie intros or credits, so movie and mixed library support is primarily reporting-only unless you add markers manually
+- **Movie Support** - Movie libraries display a flat table with inline segment timestamps; mixed libraries show both series and movies. Movie credits can be detected with the EmbyCredits plugin (2.9.3.3 or newer); movie intros have no automated detection, so add those markers manually
 
 ### Editing & Bulk Operations
 

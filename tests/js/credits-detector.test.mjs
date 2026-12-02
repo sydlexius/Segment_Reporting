@@ -19,6 +19,10 @@ function load(routes) {
   const calls = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
+    // The helpers file checks for stale cached JS on load, but only when the build has stamped
+    // the plugin version in. Answer that check as "up to date" and keep it out of `calls`, so
+    // these tests behave the same on the source file and on a built one (#263 review).
+    if (method === 'GET' && p === 'segment_reporting/version') return Promise.resolve({ version: null });
     calls.push({ method, path: p, url, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
     if (r === undefined) return Promise.reject(new Error(`unrouted ${method} ${p}`));
@@ -241,4 +245,46 @@ test('getCreditsDetectorInfo: a /Plugins failure is retried, not pinned for the 
   assert.equal(calls.filter((c) => c.path === 'Plugins').length, 2);
   await h.getCreditsDetectorInfo();
   assert.equal(calls.filter((c) => c.path === 'Plugins').length, 2, 'a real /Plugins answer IS cached');
+});
+
+// #263 review: an id that /Items does not return must not be guessed as an episode.
+test('bulkDetectCredits: an id missing from the Items response fails, and nothing is sent for it', async () => {
+  const { h, calls } = load({
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'GET Items': { Items: [{ Id: '1', Type: 'Episode' }] }, // '2' omitted
+    'POST CreditsDetector/ProcessEpisode': { Success: true },
+  });
+  const r = await h.bulkDetectCredits(['1', '2']);
+  assert.equal(r.succeeded, 1);
+  assert.equal(r.failed, 1);
+  assert.match(r.errors.join('\n'), /2: Emby did not return this item/);
+  const sent = calls.filter((c) => c.path.startsWith('CreditsDetector/'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].url, /[?&]ItemId=1(&|$)/);
+});
+
+test('bulkDetectCredits: an empty Items response sends nothing at all', async () => {
+  const { h, calls } = load({ 'GET Plugins': PLUGINS('2.9.3.4'), 'GET Items': { Items: [] } });
+  const r = await h.bulkDetectCredits(['1', '2']);
+  assert.equal(r.succeeded, 0);
+  assert.equal(r.failed, 2);
+  assert.equal(calls.filter((c) => c.path.startsWith('CreditsDetector/')).length, 0);
+});
+
+// The fixture must work on a BUILT helpers file too (version stamped in), as CI produces.
+test('helpers load cleanly when the build has stamped the plugin version in', async () => {
+  const stamped = SOURCE.replace("SEGMENT_REPORTING_PLUGIN_VERSION = '__PLUGIN_VERSION__'", "SEGMENT_REPORTING_PLUGIN_VERSION = '1.5.0.1'");
+  assert.notEqual(stamped, SOURCE, 'the version placeholder must exist in the source');
+  const original = SOURCE;
+  const ctx = vm.createContext({
+    ApiClient: { getUrl: (p) => `/emby/${p}`, ajax: () => Promise.resolve({ version: '1.5.0.1' }), getJSON: () => Promise.resolve({}) },
+    console: { error() {}, warn() {}, log() {} },
+    window: {}, document: { querySelector: () => null },
+    sessionStorage: { getItem: () => null, setItem() {} }, location: { reload() { throw new Error('must not reload'); } },
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(stamped, ctx, { filename: 'segment_reporting_helpers.js' });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(typeof ctx.getSegmentReportingHelpers, 'function');
+  assert.equal(original, SOURCE);
 });
