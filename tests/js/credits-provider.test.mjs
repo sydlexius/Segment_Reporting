@@ -400,3 +400,57 @@ test('a run confirmed for EmbyCredits sends movies to EmbyCredits, never to Emby
   assert.equal(calls.filter((c) => c.path === 'CreditsDetector/DetectMovies').length, 1);
   assert.equal(calls.filter((c) => /Refresh/.test(c.path)).length, 0, 'must not switch to Emby mid-run');
 });
+
+// #265 review (round 2): the detection entry points themselves must refuse when the detector is
+// unknown or unavailable, and send nothing to any detector.
+const DETECTOR_CALLS = (calls) => calls.filter((c) => c.path.startsWith('CreditsDetector/') || /Refresh/.test(c.path));
+
+test('unreadable preferences: bulk detect sends nothing to any detector', async () => {
+  let confirmed = 0;
+  const { h, calls, sandbox } = load({
+    'GET segment_reporting/preferences': new Error('network down'),
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'GET System/Info/Public': SERVER('4.11.0.21'),
+    'GET Items': ITEMS(['139', 'Movie', '/media/Movies/A (2026)/A.mp4']),
+    'POST CreditsDetector/DetectMovies': { Success: true },
+  }, null);
+  sandbox.confirm = () => { confirmed++; return true; };
+  const r = await h.bulkDetectCredits(['139']);
+  assert.equal(r.succeeded, 0);
+  assert.equal(r.failed, 1);
+  assert.match(r.errors[0], /settings could not be read/);
+  assert.equal(confirmed, 0, 'no confirm offering a detector that will not be used');
+  assert.equal(DETECTOR_CALLS(calls).length, 0);
+});
+
+test('unreadable preferences: single movie detect refuses and sends nothing', async () => {
+  const { h, calls } = load({
+    'GET segment_reporting/preferences': new Error('network down'),
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'POST CreditsDetector/DetectMovies': { Success: true },
+  }, null);
+  await assert.rejects(h.detectMovieCredits(['139']), /settings could not be read/);
+  assert.equal(DETECTOR_CALLS(calls).length, 0);
+});
+
+test('emby chosen but server version unreadable: detect refuses with the unknown-version reason', async () => {
+  const { h, calls } = load({
+    'GET System/Info/Public': new Error('blip'),
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'POST CreditsDetector/DetectMovies': { Success: true },
+  }, { creditsDetectionProvider: 'emby' });
+  await assert.rejects(h.detectMovieCredits(['139']), /could not be read/);
+  const r = await h.bulkDetectCredits(['139']);
+  assert.equal(r.failed, 1);
+  assert.doesNotMatch(r.errors[0], /4\.11/);
+  assert.equal(DETECTOR_CALLS(calls).length, 0, 'never falls back to EmbyCredits');
+});
+
+test('server info without a Version is unknown and not cached', async () => {
+  let info = {};
+  const { h, calls } = load({ 'GET System/Info/Public': () => info });
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.getServerCreditsSupport())), { ok: false, known: false });
+  info = SERVER('4.11.0.21');
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.getServerCreditsSupport())), { ok: true, known: true });
+  assert.equal(calls.length, 2, 'the Version-less answer must not be cached');
+});

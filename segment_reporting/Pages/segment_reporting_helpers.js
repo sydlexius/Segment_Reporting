@@ -554,6 +554,11 @@ function segmentReportingMoviesUnsupportedMessage(info) {
 // one is in progress, so movies must never be sent one call per item.
 function segmentReportingDetectMovieCredits(movieIds) {
     return segmentReportingGetCreditsProvider().then(function (provider) {
+        // An unavailable or unknown detector refuses with its own reason; it never falls through to
+        // another detector (#265 review).
+        if (!provider.available) {
+            throw new Error(provider.reason || 'Credits detection is not available.');
+        }
         if (provider.name === 'emby') {
             return segmentReportingEmbyDetectCredits(movieIds).then(function (r) {
                 if (r.failed > 0) {
@@ -607,10 +612,16 @@ function segmentReportingGetServerCreditsSupport() {
         segmentReportingServerCreditsPromise = Promise.resolve()
             .then(function () { return ApiClient.getPublicSystemInfo(); })
             .then(function (info) {
+                if (!info || !info.Version) {
+                    // No version in the answer is not an answer either (#265 review): report it as
+                    // unknown and do not cache it.
+                    console.error('Segment Reporting: server info has no Version', info);
+                    segmentReportingServerCreditsPromise = null;
+                    return { ok: false, known: false };
+                }
                 return {
                     known: true,
-                    ok: !!(info && info.Version) &&
-                        segmentReportingCompareVersions(info.Version, SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER) >= 0
+                    ok: segmentReportingCompareVersions(info.Version, SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER) >= 0
                 };
             })
             .catch(function (err) {
@@ -1070,6 +1081,13 @@ function segmentReportingBulkDetectCredits(items) {
     }
 
     return segmentReportingGetCreditsProvider().then(function (provider) {
+        if (!provider.available) {
+            // Refuse before the confirm: nothing is sent, and the dialog names the real reason
+            // instead of offering a detector that will not be used (#265 review).
+            var reason = provider.reason || 'Credits detection is not available.';
+            segmentReportingShowError(reason);
+            return { succeeded: 0, failed: items.length, errors: [reason] };
+        }
         var who = provider.name === 'emby' ? 'Emby\'s built-in credits detection' : 'EmbyCredits';
         var msg = 'Detect credits for ' + items.length + ' item(s) using ' + who + '? This runs in the background and may take a while.';
         if (!confirm(msg)) return null;
