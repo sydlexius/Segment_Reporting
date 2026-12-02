@@ -19,6 +19,11 @@ function load(routes) {
   const calls = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
+    // Page-level plumbing, answered here and kept out of `calls`: the load-time stale-JS check (a
+    // built helpers file runs it) and the preferences read. Saved preferences are empty, so the
+    // default detector (EmbyCredits) applies; a FAILED read now refuses detection (#265).
+    if (method === 'GET' && p === 'segment_reporting/version' && !routes[`GET ${p}`]) return Promise.resolve({ version: null });
+    if (method === 'GET' && p === 'segment_reporting/preferences' && !routes[`GET ${p}`]) return Promise.resolve({});
     calls.push({ method, path: p, url, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
     if (r === undefined) return Promise.reject(new Error(`unrouted ${method} ${p}`));
