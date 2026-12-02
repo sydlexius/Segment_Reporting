@@ -275,6 +275,9 @@ namespace segment_reporting.Api
 
         [ApiMember(Name = "excludedLibraryIds", Description = "Comma-separated library IDs to exclude from dashboard", IsRequired = false, DataType = "string", ParameterType = "query", Verb = "POST")]
         public string ExcludedLibraryIds { get; set; }
+
+        [ApiMember(Name = "creditsDetectionProvider", Description = "Credits detector the Detect Credits actions use: 'embycredits' (default) or 'emby' (Emby 4.11+ built-in)", IsRequired = false, DataType = "string", ParameterType = "query", Verb = "POST")]
+        public string CreditsDetectionProvider { get; set; }
     }
 
     // http(s)://<host>:<port>/emby/segment_reporting/saved_queries
@@ -1116,8 +1119,16 @@ namespace segment_reporting.Api
                 { "tableStripedRows", request.TableStripedRows },
                 { "hideMovieLibraries", request.HideMovieLibraries },
                 { "hideMixedLibraries", request.HideMixedLibraries },
-                { "excludedLibraryIds", request.ExcludedLibraryIds }
+                { "excludedLibraryIds", request.ExcludedLibraryIds },
+                { "creditsDetectionProvider", request.CreditsDetectionProvider }
             };
+
+            if (request.CreditsDetectionProvider != null
+                && request.CreditsDetectionProvider != "embycredits"
+                && request.CreditsDetectionProvider != "emby")
+            {
+                return new { error = "creditsDetectionProvider must be 'embycredits' or 'emby'" };
+            }
 
             foreach (var entry in entries)
             {

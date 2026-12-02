@@ -93,7 +93,7 @@
                     <div style="margin-bottom: 1.5em;">
                         <h4 style="margin: 0 0 0.8em 0; opacity: 0.85;">Library Visibility</h4>
                         <p style="margin: 0 0 0.6em 0; font-size: 0.85em; opacity: 0.75;">
-                            Emby does not support intro/credit detection for Movie or Mixed libraries. You can hide them from the dashboard.
+                            Emby's intro detection does not cover Movie or Mixed libraries. You can hide them from the dashboard.
                         </p>
                         <div style="display: flex; flex-direction: column; gap: 0.6em;">
                             <label style="display: flex; align-items: center; gap: 0.5em; cursor: pointer;">
@@ -113,6 +113,20 @@
                             </p>
                             <div id="perLibraryList" style="display: flex; flex-direction: column; gap: 0.6em;"></div>
                         </div>
+                    </div>
+
+                    <!-- Credits Detection -->
+                    <div style="margin-bottom: 1.5em;">
+                        <h4 style="margin: 0 0 0.8em 0; opacity: 0.85;">Credits Detection</h4>
+                        <p style="margin: 0 0 0.6em 0; font-size: 0.85em; opacity: 0.75;">
+                            Which detector the Detect Credits buttons start.
+                        </p>
+                        <label for="prefCreditsProvider" style="display: block; margin-bottom: 0.3em;">Credits detector</label>
+                        <select id="prefCreditsProvider" is="emby-select" style="max-width: 32em;">
+                            <option value="embycredits">EmbyCredits plugin (default)</option>
+                            <option value="emby">Emby built-in detection (Emby 4.11 or newer)</option>
+                        </select>
+                        <p id="creditsProviderStatus" role="status" style="margin: 0.5em 0 0 0; font-size: 0.85em; opacity: 0.75;"></p>
                     </div>
 
                     <!-- Save Button -->

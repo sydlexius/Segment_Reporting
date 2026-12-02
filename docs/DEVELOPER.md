@@ -1353,7 +1353,8 @@ Returns all display preferences as a key-value map.
   "tableGridlines": "true",
   "tableStripedRows": "true",
   "hideMovieLibraries": "false",
-  "hideMixedLibraries": "false"
+  "hideMixedLibraries": "false",
+  "creditsDetectionProvider": "embycredits"
 }
 ```
 
@@ -1385,6 +1386,7 @@ parameters are left unchanged.
 | `tableStripedRows` | string | No | `"true"` or `"false"` -- alternating row colors |
 | `hideMovieLibraries` | string | No | `"true"` or `"false"` -- hide movie libraries from dashboard |
 | `hideMixedLibraries` | string | No | `"true"` or `"false"` -- hide mixed libraries from dashboard |
+| `creditsDetectionProvider` | string | No | `"embycredits"` (default when unset) or `"emby"` (Emby 4.11+ built-in detection). Any other value returns `{ "error": "creditsDetectionProvider must be 'embycredits' or 'emby'" }` and saves nothing. |
 
 **Response:**
 
@@ -1746,7 +1748,7 @@ background color to render correctly on both light and dark Emby themes.
 | `showBulkResult(prefix, result)` | Formats and displays a success/error dialog from a bulk operation result object (`{ succeeded, failed, errors }`). |
 | `bulkDelete(itemIds, markerTypes)` | Prompts for confirmation, then calls `bulk_delete` with the given item IDs and marker types. Returns a Promise. |
 | `bulkSetCreditsEnd(itemIds, offsetTicks)` | Prompts for confirmation, then calls `bulk_set_credits_end`. Returns a Promise. |
-| `bulkDetectCredits(items)` | Accepts item ids or row objects (`{ ItemId, ItemName, ItemType }`). Resolves missing item types with one `/Items` request, sends episodes to EmbyCredits `ProcessEpisode` one at a time and all movies to ONE `DetectMovies` call (EmbyCredits refuses a second movie run while one is in progress). On EmbyCredits older than 2.9.3.3, movies are reported as failed with the reason. Returns a Promise with aggregate results `{ succeeded, failed, errors }`. |
+| `bulkDetectCredits(items)` | Uses the selected provider (`getCreditsProvider()`); with `emby` (Emby has no detection endpoint) each item's library is found by PATH: the library whose `Locations` entry contains the item's `Path` most specifically, compared per path segment (case-insensitive for Windows-style paths), because `/Library/VirtualFolders` ids differ from the item's ancestor ids; a nested library wins over the outer one, and two libraries sharing that folder are refused as ambiguous. The library must have BOTH `LibraryOptions.EnableCreditsDetection` and `EnableCreditsDetectionDuringLibraryScan` (verified on 4.11.0.21: either missing, a refresh detects nothing), else the item is refused with a message, never reported as success; then `POST /Items/{id}/Refresh?MetadataRefreshMode=FullRefresh&ReplaceAllMetadata=false` runs Emby's credits detection. For EmbyCredits: accepts item ids or row objects (`{ ItemId, ItemName, ItemType }`). Resolves missing item types with one `/Items` request, sends episodes to EmbyCredits `ProcessEpisode` one at a time and all movies to ONE `DetectMovies` call (EmbyCredits refuses a second movie run while one is in progress). On EmbyCredits older than 2.9.3.3, movies are reported as failed with the reason. Returns a Promise with aggregate results `{ succeeded, failed, errors }`. |
 
 #### Timing Adjustment
 
@@ -1767,7 +1769,9 @@ call that backs both per-row and bulk apply/undo.
 | `getCreditsDetectorInfo()` | Resolves `{ available, version, supportsMovies }` from the installed plugin list (`GET /Plugins`, matched on `EmbyCredits.xml` / "Credits Detector"). `supportsMovies` is true from EmbyCredits **2.9.3.3** (numeric version compare). Falls back to probing `GetAllSeries` (version unknown, no movies) if the plugin list is unreadable. Cached for the page lifetime. |
 | `checkCreditsDetector()` | Boolean wrapper over `getCreditsDetectorInfo().available`. Kept for existing callers. |
 | `creditsDetectorCall(endpoint, queryParams)` | POSTs to an EmbyCredits endpoint. Rejects when the HTTP-200 body is `{ Success: false }` (EmbyCredits reports most failures that way), with the body's `Message` as the error. |
-| `detectMovieCredits(movieIds)` | Starts ONE EmbyCredits `DetectMovies` run for all ids (JSON body). Rejects without calling EmbyCredits when the installed version lacks movie support. |
+| `detectMovieCredits(movieIds)` | Detects credits for movies with the selected provider. EmbyCredits: ONE `DetectMovies` run for all ids (JSON body); rejects without calling EmbyCredits when the installed version lacks movie support. Emby: same per-item path as `bulkDetectCredits`. |
+| `serverSupportsCreditsDetection()` | Resolves `true` when the server version (from `getPublicSystemInfo()`) is 4.11 or newer, the first with built-in credits detection. Cached. |
+| `getCreditsProvider()` | Resolves `{ name, available, supportsMovies, reason }` for the `creditsDetectionProvider` preference (`embycredits` default, or `emby`). A selected-but-unavailable provider reports `available: false` with a `reason`; it never falls back to the other provider. It only REPORTS the provider; detection itself happens in `bulkDetectCredits` / `detectMovieCredits`. |
 
 **EmbyCredits endpoints used:**
 
