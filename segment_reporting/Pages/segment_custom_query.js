@@ -2505,9 +2505,10 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             helpers.loadPreferences();
             loadQueries();
 
-            helpers.getCreditsDetectorInfo().then(function (info) {
-                creditsDetectorAvailable = info.available;
-                creditsDetectorMovies = info.supportsMovies;
+            helpers.getCreditsProvider().then(function (provider) {
+                creditsDetectorAvailable = provider.available;
+                // Movie support of the SELECTED provider (EmbyCredits 2.9.3.3+, or Emby 4.11).
+                creditsDetectorMovies = provider.supportsMovies;
             });
 
             if (!listenersAttached) {

@@ -35,8 +35,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var activeEditor = null;
         var listenersAttached = false;
         var libraryName = null;
-        var creditsDetectorAvailable = false;
-        var creditsDetectorMovies = false;
+        var creditsDetectorAvailable = false; // EmbyCredits selected + installed: series bulk detect
+        var creditsDetectorMovies = false;    // selected provider can detect movie credits
         var loadedSeriesEpisodes = {};  // seriesId -> episode array (lazy-load cache)
 
         // ── Data Loading ──
@@ -843,7 +843,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 setMovieCreditsToEnd(row, movie);
             }));
 
-            // Detect Credits (only when the installed EmbyCredits supports movies, 2.9.3.3+)
+            // Detect Credits (selected provider must support movies: EmbyCredits 2.9.3.3+ or Emby 4.11+)
             if (creditsDetectorMovies) {
                 menu.appendChild(helpers.createMenuDivider(colors));
 
@@ -967,9 +967,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             }
 
             Promise.all([
-                helpers.getCreditsDetectorInfo().then(function (info) {
-                    creditsDetectorAvailable = info.available;
-                    creditsDetectorMovies = info.supportsMovies;
+                helpers.getCreditsProvider().then(function (provider) {
+                    creditsDetectorAvailable = provider.name === 'embycredits' && provider.available;
+                    creditsDetectorMovies = provider.available && provider.supportsMovies;
                 }),
                 helpers.loadPreferences()
             ]).then(function () {

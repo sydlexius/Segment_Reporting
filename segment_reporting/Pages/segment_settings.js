@@ -117,6 +117,37 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             view.querySelector('#prefStripedRows').checked = prefs.tableStripedRows === 'true';
             view.querySelector('#prefHideMovies').checked = prefs.hideMovieLibraries === 'true';
             view.querySelector('#prefHideMixed').checked = prefs.hideMixedLibraries === 'true';
+
+            var providerSelect = view.querySelector('#prefCreditsProvider');
+            providerSelect.value = prefs.creditsDetectionProvider === 'emby' ? 'emby' : 'embycredits';
+            refreshCreditsProviderStatus();
+        }
+
+        // --- Credits detection provider (#259) ---
+
+        function refreshCreditsProviderStatus() {
+            var select = view.querySelector('#prefCreditsProvider');
+            var status = view.querySelector('#creditsProviderStatus');
+            var embyOption = select.querySelector('option[value="emby"]');
+
+            Promise.all([helpers.serverSupportsCreditsDetection(), helpers.getCreditsDetectorInfo()])
+                .then(function (res) {
+                    var serverOk = res[0];
+                    var ec = res[1];
+                    // Keep a saved 'emby' choice selectable so it can be seen and changed back.
+                    embyOption.disabled = !serverOk && select.value !== 'emby';
+
+                    if (select.value === 'emby') {
+                        status.textContent = serverOk
+                            ? 'Detection runs in Emby. Turn on credits detection in Emby for each library you want covered (Library settings).'
+                            : 'This server is older than Emby 4.11, so built-in credits detection is not available. Detect Credits buttons are hidden.';
+                    } else if (!ec.available) {
+                        status.textContent = 'EmbyCredits is not installed, so Detect Credits buttons are hidden.';
+                    } else {
+                        status.textContent = 'EmbyCredits ' + (ec.version || '(version unknown)') + ' installed' +
+                            (ec.supportsMovies ? ', episodes and movies.' : ', episodes only (movies need 2.9.3.3 or newer).');
+                    }
+                });
         }
 
         function setColorPair(colorId, textId, value) {
@@ -205,7 +236,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 tableStripedRows: view.querySelector('#prefStripedRows').checked ? 'true' : 'false',
                 hideMovieLibraries: view.querySelector('#prefHideMovies').checked ? 'true' : 'false',
                 hideMixedLibraries: view.querySelector('#prefHideMixed').checked ? 'true' : 'false',
-                excludedLibraryIds: getExcludedLibraryIds()
+                excludedLibraryIds: getExcludedLibraryIds(),
+                creditsDetectionProvider: view.querySelector('#prefCreditsProvider').value
             });
 
             var btn = view.querySelector('#btnSavePreferences');
@@ -312,6 +344,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
 
                 // Palette dropdown toggle
                 view.querySelector('#prefChartPalette').addEventListener('change', toggleCustomPanel);
+                view.querySelector('#prefCreditsProvider').addEventListener('change', refreshCreditsProviderStatus);
 
                 // Save button
                 view.querySelector('#btnSavePreferences').addEventListener('click', savePreferences);
