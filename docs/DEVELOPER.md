@@ -1746,7 +1746,7 @@ background color to render correctly on both light and dark Emby themes.
 | `showBulkResult(prefix, result)` | Formats and displays a success/error dialog from a bulk operation result object (`{ succeeded, failed, errors }`). |
 | `bulkDelete(itemIds, markerTypes)` | Prompts for confirmation, then calls `bulk_delete` with the given item IDs and marker types. Returns a Promise. |
 | `bulkSetCreditsEnd(itemIds, offsetTicks)` | Prompts for confirmation, then calls `bulk_set_credits_end`. Returns a Promise. |
-| `bulkDetectCredits(items)` | Sequentially calls EmbyCredits `ProcessEpisode` for each item. Returns a Promise with aggregate results. |
+| `bulkDetectCredits(items)` | Accepts item ids or row objects (`{ ItemId, ItemName, ItemType }`). Resolves missing item types with one `/Items` request, sends episodes to EmbyCredits `ProcessEpisode` one at a time and all movies to ONE `DetectMovies` call (EmbyCredits refuses a second movie run while one is in progress). On EmbyCredits older than 2.9.3.3, movies are reported as failed with the reason. Returns a Promise with aggregate results `{ succeeded, failed, errors }`. |
 
 #### Timing Adjustment
 
@@ -1764,15 +1764,18 @@ call that backs both per-row and bulk apply/undo.
 
 | Function | Description |
 |----------|-------------|
-| `checkCreditsDetector()` | Probes for the EmbyCredits plugin by calling its API. Returns a Promise resolving to `true` or `false`. Result is cached. |
-| `creditsDetectorCall(endpoint, queryParams)` | Calls an EmbyCredits API endpoint. Returns a Promise. |
+| `getCreditsDetectorInfo()` | Resolves `{ available, version, supportsMovies }` from the installed plugin list (`GET /Plugins`, matched on `EmbyCredits.xml` / "Credits Detector"). `supportsMovies` is true from EmbyCredits **2.9.3.3** (numeric version compare). Falls back to probing `GetAllSeries` (version unknown, no movies) if the plugin list is unreadable. Cached for the page lifetime. |
+| `checkCreditsDetector()` | Boolean wrapper over `getCreditsDetectorInfo().available`. Kept for existing callers. |
+| `creditsDetectorCall(endpoint, queryParams)` | POSTs to an EmbyCredits endpoint. Rejects when the HTTP-200 body is `{ Success: false }` (EmbyCredits reports most failures that way), with the body's `Message` as the error. |
+| `detectMovieCredits(movieIds)` | Starts ONE EmbyCredits `DetectMovies` run for all ids (JSON body). Rejects without calling EmbyCredits when the installed version lacks movie support. |
 
 **EmbyCredits endpoints used:**
 
 | Endpoint | Method | Parameters | Used by |
 |----------|--------|------------|---------|
-| `CreditsDetector/GetAllSeries` | GET | - | `checkCreditsDetector()` (availability probe) |
-| `CreditsDetector/ProcessEpisode` | POST | `ItemId` | Per-episode detect, `bulkDetectCredits()` |
+| `CreditsDetector/GetAllSeries` | GET | - | Availability probe fallback in `getCreditsDetectorInfo()` |
+| `CreditsDetector/ProcessEpisode` | POST | `ItemId` | Per-episode detect, `bulkDetectCredits()` (episodes only; EmbyCredits rejects movies here) |
+| `CreditsDetector/DetectMovies` | POST (JSON body) | `MovieIds[]`, `LibraryId`, `DryRun`, `Debug`, `SkipExistingMarkers`, `IgnoreFailureMarkers` | Movie detect (library page, dashboard, custom query). EmbyCredits 2.9.3.3+ |
 | `CreditsDetector/ProcessSeries` | POST | `SeriesId` | Series-level detect button |
 | `CreditsDetector/ProcessSeason` | POST | `SeriesId`, `SeasonNumber`, `SkipExistingMarkers` | Season Actions > Detect All |
 | `CreditsDetector/ProcessSeasonMissingMarkers` | POST | `SeriesId`, `SeasonNumber` | Season Actions > Detect Missing |

@@ -265,7 +265,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed:', error);
-                        helpers.showError('Credits detection failed. Is EmbyCredits running?');
+                        helpers.showError('Credits detection failed (' + ((error && error.message) || 'no response') + '). Is EmbyCredits running?');
                     })
             );
         }
@@ -316,17 +316,18 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                             });
                         });
 
-                        // Process movies via ProcessEpisode
-                        movieList.forEach(function (m) {
+                        // Movies: one batched DetectMovies run (EmbyCredits 2.9.3.3+). EmbyCredits
+                        // rejects a second movie run while one is in progress, so never per-movie.
+                        if (movieList.length > 0) {
                             chain = chain.then(function () {
-                                return helpers.creditsDetectorCall('ProcessEpisode', { ItemId: m.ItemId })
-                                    .then(function () { succeeded++; })
+                                return helpers.detectMovieCredits(movieList.map(function (m) { return m.ItemId; }))
+                                    .then(function () { succeeded += movieList.length; })
                                     .catch(function (err) {
-                                        failed++;
-                                        errors.push((m.ItemName || m.ItemId) + ': ' + (err.message || 'failed'));
+                                        failed += movieList.length;
+                                        errors.push(movieList.length + ' movie(s): ' + (err.message || 'failed'));
                                     });
                             });
-                        });
+                        }
 
                         return chain.then(function () {
                             helpers.hideLoading();

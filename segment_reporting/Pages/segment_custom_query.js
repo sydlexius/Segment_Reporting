@@ -26,6 +26,16 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var activeEditor = null;
         var selectedRows = {};
         var creditsDetectorAvailable = false;
+        var creditsDetectorMovies = false;
+
+        // Re-read the detector (cached on success; a failed /Plugins read is not cached, so this
+        // retries it) and update the menu flags. Called at page show and whenever a row menu opens.
+        function refreshDetectorFlags() {
+            return helpers.getCreditsDetectorInfo().then(function (info) {
+                creditsDetectorAvailable = info.available;
+                creditsDetectorMovies = info.supportsMovies;
+            });
+        }
         var listenersAttached = false;
 
         // ===== COLUMN AUTO-DETECTION =====
@@ -1843,7 +1853,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 setRowCreditsToEnd(rowData);
             }));
 
-            if (creditsDetectorAvailable) {
+            // A row KNOWN to be a movie (ItemType selected) gets no Detect item when the installed
+            // EmbyCredits cannot detect movies. An unknown type keeps it: the helper resolves the
+            // type and refuses a movie with the version requirement instead of failing silently.
+            var rowIsMovie = rowData['ItemType'] === 'Movie';
+            if (creditsDetectorAvailable && !(rowIsMovie && !creditsDetectorMovies)) {
                 menu.appendChild(helpers.createMenuItem('Detect Credits', true, colors, function (e) {
                     e.stopPropagation();
                     menu.remove();
@@ -1925,19 +1939,13 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         }
 
         function detectRowCredits(rowData) {
-            helpers.showLoading();
-
-            helpers.creditsDetectorCall('ProcessEpisode', { ItemId: rowData['ItemId'] })
-            .then(function () {
-                helpers.hideLoading();
-                var itemName = rowData['ItemName'] || rowData['ItemId'] || 'this item';
-                helpers.showSuccess('Credits detection queued for "' + itemName + '". Results will appear after the next sync.');
-            })
-            .catch(function (error) {
-                helpers.hideLoading();
-                console.error('Credits detection failed:', error);
-                helpers.showError('Credits detection failed.');
-            });
+            // bulkDetectCredits routes by item type (episode -> ProcessEpisode, movie ->
+            // DetectMovies on EmbyCredits 2.9.3.3+) and reports Success:false as a failure.
+            return helpers.bulkDetectCredits([{
+                ItemId: rowData['ItemId'],
+                ItemName: rowData['ItemName'],
+                ItemType: rowData['ItemType']
+            }]);
         }
 
         // ===== BULK ACTIONS =====
@@ -2072,16 +2080,16 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             }
 
             var seen = {};
-            var uniqueItemIds = [];
+            var uniqueItems = [];
             targetRows.forEach(function (row) {
                 var id = row['ItemId'];
                 if (id && !seen[id]) {
                     seen[id] = true;
-                    uniqueItemIds.push(id);
+                    uniqueItems.push({ ItemId: id, ItemName: row['ItemName'], ItemType: row['ItemType'] });
                 }
             });
 
-            return helpers.bulkDetectCredits(uniqueItemIds).then(function (result) {
+            return helpers.bulkDetectCredits(uniqueItems).then(function (result) {
                 if (result) executeQuery();
             });
         }
@@ -2506,9 +2514,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             helpers.loadPreferences();
             loadQueries();
 
-            helpers.checkCreditsDetector().then(function (available) {
-                creditsDetectorAvailable = available;
-            });
+            refreshDetectorFlags();
 
             if (!listenersAttached) {
                 listenersAttached = true;
@@ -2569,7 +2575,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                         if (target.classList.contains('btn-actions')) {
                             e.stopPropagation();
                             var actionsTr = target.closest('tr');
-                            if (actionsTr) showActionsMenu(actionsTr, target);
+                            // Refresh the detector flags first (instant when cached, a retry when
+                            // the last /Plugins read failed) so recovered movie support shows.
+                            if (actionsTr) {
+                                refreshDetectorFlags().then(function () { showActionsMenu(actionsTr, target); });
+                            }
                             return;
                         }
 
