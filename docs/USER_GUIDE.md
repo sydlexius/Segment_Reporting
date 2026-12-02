@@ -767,7 +767,8 @@ instead.
 With Emby's detector, pressing **Detect Credits** asks Emby to refresh that
 item's metadata, which runs credits detection. New markers appear in the
 plugin after the next sync. Emby 4.11 can also add a **Credits End** marker
-when a scene follows the credits; this plugin does not show that marker yet.
+when a scene follows the credits; it appears in the plugin's **Credits End**
+column after the next sync.
 
 ### Cache Management
 
