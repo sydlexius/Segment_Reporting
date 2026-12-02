@@ -684,7 +684,7 @@ namespace segment_reporting.Api
             bool pairCredits = EmbyMarkerSupport.IsCreditsEndSupported
                 && requested.Contains(MarkerTypes.CreditsStart)
                 && requested.Contains(MarkerTypes.CreditsEnd);
-            var pairOutcome = new Dictionary<string, Exception>();
+            var pairOutcome = new Dictionary<string, CreditsPairOutcome>();
 
             return ExecuteBulkOperation(request.TargetItemIds, request.MarkerTypes,
                 (targetId, markerType) =>
@@ -692,7 +692,7 @@ namespace segment_reporting.Api
                     bool isCreditsType = markerType == MarkerTypes.CreditsStart || markerType == MarkerTypes.CreditsEnd;
                     if (pairCredits && isCreditsType)
                     {
-                        return ApplyCreditsPair(repo, sourceSegment, targetId, pairOutcome);
+                        return ApplyCreditsPair(repo, sourceSegment, targetId, markerType, pairOutcome);
                     }
 
                     long? sourceTicks = GetTicksForMarkerType(sourceSegment, markerType);
@@ -1235,51 +1235,65 @@ namespace segment_reporting.Api
             return new { success = true };
         }
 
-        /// <summary>
-        /// Applies the source's credits pair to one target, once per target: the first of the two
-        /// requested credits types does the combined write and records the outcome; the second
-        /// replays it, so both count as succeeded or both as failed.
-        /// </summary>
-        private bool ApplyCreditsPair(SegmentRepository repo, SegmentInfo source, string targetId, Dictionary<string, Exception> outcome)
+        private sealed class CreditsPairOutcome
         {
-            if (outcome.TryGetValue(targetId, out var earlier))
+            public HashSet<string> Written { get; } = new HashSet<string>();
+
+            public Exception Error { get; set; }
+        }
+
+        /// <summary>
+        /// Applies the source's credits markers to one target in a single write. The first requested
+        /// credits type does the write and records it; later calls replay that record. Each type is
+        /// counted like the single-marker path: a type the source lacks is skipped (false), and a
+        /// written type succeeds or fails with the shared write.
+        /// </summary>
+        private bool ApplyCreditsPair(SegmentRepository repo, SegmentInfo source, string targetId, string markerType, Dictionary<string, CreditsPairOutcome> outcomes)
+        {
+            if (!outcomes.TryGetValue(targetId, out var outcome))
             {
-                outcome.Remove(targetId);
-                if (earlier != null)
+                outcome = new CreditsPairOutcome();
+                outcomes[targetId] = outcome;
+
+                var changes = new List<KeyValuePair<string, long?>>();
+                if (source.CreditsStartTicks.HasValue)
                 {
-                    throw new ArgumentException(earlier.Message, earlier);
+                    changes.Add(new KeyValuePair<string, long?>(MarkerTypes.CreditsStart, source.CreditsStartTicks));
                 }
-                return true;
+                if (source.CreditsEndTicks.HasValue)
+                {
+                    changes.Add(new KeyValuePair<string, long?>(MarkerTypes.CreditsEnd, source.CreditsEndTicks));
+                }
+                foreach (var change in changes)
+                {
+                    outcome.Written.Add(change.Key);
+                }
+
+                if (changes.Count > 0)
+                {
+                    try
+                    {
+                        WriteSegmentsToEmby(long.Parse(targetId), changes);
+                        foreach (var change in changes)
+                        {
+                            repo.UpdateSegmentTicks(targetId, change.Key, change.Value.Value);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        outcome.Error = ex;
+                    }
+                }
             }
 
-            var changes = new List<KeyValuePair<string, long?>>();
-            if (source.CreditsStartTicks.HasValue)
-            {
-                changes.Add(new KeyValuePair<string, long?>(MarkerTypes.CreditsStart, source.CreditsStartTicks));
-            }
-            if (source.CreditsEndTicks.HasValue)
-            {
-                changes.Add(new KeyValuePair<string, long?>(MarkerTypes.CreditsEnd, source.CreditsEndTicks));
-            }
-            if (changes.Count == 0)
+            if (!outcome.Written.Contains(markerType))
             {
                 return false;
             }
-
-            try
+            if (outcome.Error != null)
             {
-                WriteSegmentsToEmby(long.Parse(targetId), changes);
-                foreach (var change in changes)
-                {
-                    repo.UpdateSegmentTicks(targetId, change.Key, change.Value.Value);
-                }
+                throw new ArgumentException(outcome.Error.Message, outcome.Error);
             }
-            catch (Exception ex)
-            {
-                outcome[targetId] = ex;
-                throw;
-            }
-            outcome[targetId] = null;
             return true;
         }
 
