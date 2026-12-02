@@ -1255,15 +1255,7 @@ namespace segment_reporting.Api
                 outcome = new CreditsPairOutcome();
                 outcomes[targetId] = outcome;
 
-                var changes = new List<KeyValuePair<string, long?>>();
-                if (source.CreditsStartTicks.HasValue)
-                {
-                    changes.Add(new KeyValuePair<string, long?>(MarkerTypes.CreditsStart, source.CreditsStartTicks));
-                }
-                if (source.CreditsEndTicks.HasValue)
-                {
-                    changes.Add(new KeyValuePair<string, long?>(MarkerTypes.CreditsEnd, source.CreditsEndTicks));
-                }
+                var changes = CreditsPairApply.Changes(source.CreditsStartTicks, source.CreditsEndTicks);
                 foreach (var change in changes)
                 {
                     outcome.Written.Add(change.Key);
@@ -1286,15 +1278,15 @@ namespace segment_reporting.Api
                 }
             }
 
-            if (!outcome.Written.Contains(markerType))
+            switch (CreditsPairApply.Count(markerType, outcome.Written, outcome.Error != null))
             {
-                return false;
+                case CreditsPairApply.Result.Skipped:
+                    return false;
+                case CreditsPairApply.Result.Failed:
+                    throw new ArgumentException(outcome.Error.Message, outcome.Error);
+                default:
+                    return true;
             }
-            if (outcome.Error != null)
-            {
-                throw new ArgumentException(outcome.Error.Message, outcome.Error);
-            }
-            return true;
         }
 
         private void WriteSegmentToEmby(long internalId, string markerType, long? ticks)
