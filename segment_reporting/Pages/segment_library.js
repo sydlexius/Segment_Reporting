@@ -35,15 +35,16 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var activeEditor = null;
         var listenersAttached = false;
         var libraryName = null;
-        var creditsDetectorAvailable = false;
-        var creditsDetectorMovies = false;
+        var creditsDetectorAvailable = false; // EmbyCredits selected + installed: series bulk detect
+        var creditsDetectorMovies = false;    // selected provider can detect movie credits
 
-        // Re-read the detector (cached on success; a failed /Plugins read is not cached, so this
-        // retries it) and update the menu flags. Called at page load and whenever a movie menu opens.
+        // Re-read the SELECTED provider (#259) and update the menu flags. A failed /Plugins or
+        // preferences read is not cached, so this retries it. Called at page load and whenever a
+        // movie menu opens (#257).
         function refreshDetectorFlags() {
-            return helpers.getCreditsDetectorInfo().then(function (info) {
-                creditsDetectorAvailable = info.available;
-                creditsDetectorMovies = info.supportsMovies;
+            return helpers.getCreditsProvider().then(function (provider) {
+                creditsDetectorAvailable = provider.name === 'embycredits' && provider.available;
+                creditsDetectorMovies = provider.available && provider.supportsMovies;
             });
         }
         var loadedSeriesEpisodes = {};  // seriesId -> episode array (lazy-load cache)
@@ -858,9 +859,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 setMovieCreditsToEnd(row, movie);
             }));
 
-            // Detect Credits (only when the installed EmbyCredits supports movies, 2.9.3.3+).
-            // creditsDetectorMovies is refreshed after every detector lookup (refreshDetectorFlags),
-            // so a /Plugins read that failed at page load and later recovered shows the item.
+            // Detect Credits (selected provider must support movies: EmbyCredits 2.9.3.3+ or Emby 4.11+).
+            // creditsDetectorMovies is refreshed after every provider lookup (refreshDetectorFlags),
+            // so a read that failed at page load and later recovered shows the item.
             if (creditsDetectorMovies) {
                 menu.appendChild(helpers.createMenuDivider(colors));
 

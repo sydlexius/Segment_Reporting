@@ -21,13 +21,15 @@ function load(routes, source = SOURCE) {
   const reloads = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
-    // The helpers file checks for stale cached JS on load, but only when the build has stamped
-    // the plugin version in. Answer that check as "up to date" and keep it out of `calls`, so
-    // these tests behave the same on the source file and on a built one (#263 review).
-    if (method === 'GET' && p === 'segment_reporting/version') {
+    // Page-level plumbing, answered here and kept out of `calls`: the load-time stale-JS check (a
+    // built helpers file runs it; recorded in `versionChecks`, #263 review) and the preferences
+    // read. Saved preferences are empty, so the default detector (EmbyCredits) applies; a FAILED
+    // read refuses detection (#265).
+    if (method === 'GET' && p === 'segment_reporting/version' && !routes[`GET ${p}`]) {
       versionChecks.push(url);
       return Promise.resolve({ version: null });
     }
+    if (method === 'GET' && p === 'segment_reporting/preferences' && !routes[`GET ${p}`]) return Promise.resolve({});
     calls.push({ method, path: p, url, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
     if (r === undefined) return Promise.reject(new Error(`unrouted ${method} ${p}`));

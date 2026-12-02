@@ -553,6 +553,26 @@ function segmentReportingMoviesUnsupportedMessage(info) {
 // Starts ONE EmbyCredits movie run for all ids. EmbyCredits refuses a second movie run while
 // one is in progress, so movies must never be sent one call per item.
 function segmentReportingDetectMovieCredits(movieIds) {
+    return segmentReportingGetCreditsProvider().then(function (provider) {
+        // An unavailable or unknown detector refuses with its own reason; it never falls through to
+        // another detector (#265 review).
+        if (!provider.available) {
+            throw new Error(provider.reason || 'Credits detection is not available.');
+        }
+        if (provider.name === 'emby') {
+            return segmentReportingEmbyDetectCredits(movieIds).then(function (r) {
+                if (r.failed > 0) {
+                    // One movie: the caller names it, so throw the bare reason; several: keep labels.
+                    throw new Error(movieIds.length === 1 ? r.reasons[0] : r.errors.join('\n'));
+                }
+                return r;
+            });
+        }
+        return segmentReportingDetectMovieCreditsViaEmbyCredits(movieIds);
+    });
+}
+
+function segmentReportingDetectMovieCreditsViaEmbyCredits(movieIds) {
     return segmentReportingGetCreditsDetectorInfo().then(function (info) {
         if (!info.supportsMovies) {
             throw new Error(segmentReportingMoviesUnsupportedMessage(info));
@@ -571,6 +591,206 @@ function segmentReportingDetectMovieCredits(movieIds) {
                 IgnoreFailureMarkers: false
             })
         }).then(segmentReportingCheckCreditsDetectorResult);
+    });
+}
+
+// ── Credits detection provider (#259) ──
+//
+// 'embycredits' (default): the EmbyCredits plugin (above).
+// 'emby': Emby's built-in credits detection (server 4.11+). Emby has no detection endpoint.
+// A metadata refresh runs detection only when the library has BOTH EnableCreditsDetection and
+// EnableCreditsDetectionDuringLibraryScan on (verified on 4.11.0.21: either flag alone, the
+// refresh succeeds and detects nothing; EnableCreditsDetection alone means "scheduled task
+// only"). So "detect" here means: check both library flags, then refresh the item.
+
+var SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER = '4.11.0.0';
+var segmentReportingServerCreditsPromise = null;
+
+// Resolves { ok, known }: known=false means the version could not be read (not "too old").
+function segmentReportingGetServerCreditsSupport() {
+    if (!segmentReportingServerCreditsPromise) {
+        segmentReportingServerCreditsPromise = Promise.resolve()
+            .then(function () { return ApiClient.getPublicSystemInfo(); })
+            .then(function (info) {
+                if (!info || !info.Version) {
+                    // No version in the answer is not an answer either (#265 review): report it as
+                    // unknown and do not cache it.
+                    console.error('Segment Reporting: server info has no Version', info);
+                    segmentReportingServerCreditsPromise = null;
+                    return { ok: false, known: false };
+                }
+                return {
+                    known: true,
+                    ok: segmentReportingCompareVersions(info.Version, SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER) >= 0
+                };
+            })
+            .catch(function (err) {
+                // A failed read is not an answer: do not cache it, or one network blip pins
+                // "older than 4.11" for the whole page session.
+                console.error('Segment Reporting: server version lookup failed', err);
+                segmentReportingServerCreditsPromise = null;
+                return { ok: false, known: false };
+            });
+    }
+    return segmentReportingServerCreditsPromise;
+}
+
+function segmentReportingServerSupportsCreditsDetection() {
+    return segmentReportingGetServerCreditsSupport().then(function (s) { return s.ok; });
+}
+
+// Resolves { name, available, supportsMovies, reason }. A provider that is selected but not
+// usable stays selected and reports why: detection must not silently switch providers.
+function segmentReportingGetCreditsProvider() {
+    return segmentReportingLoadPreferences().then(function () {
+        if (segmentReportingPreferencesLoadFailed) {
+            // The saved choice is unknown: never fall back to a default detector (#265 review).
+            return {
+                name: null,
+                available: false,
+                supportsMovies: false,
+                reason: 'Your Segment Reporting settings could not be read, so the selected credits detector is unknown. Reload the page and try again.'
+            };
+        }
+        var name = segmentReportingGetPreference('creditsDetectionProvider') === 'emby' ? 'emby' : 'embycredits';
+        if (name === 'emby') {
+            return segmentReportingGetServerCreditsSupport().then(function (s) {
+                return {
+                    name: 'emby',
+                    available: s.ok,
+                    supportsMovies: s.ok,
+                    reason: s.ok ? null : (s.known
+                        ? 'Emby built-in credits detection needs Emby Server 4.11 or newer.'
+                        : 'The Emby server version could not be read. Reload the page and try again.')
+                };
+            });
+        }
+        return segmentReportingGetCreditsDetectorInfo().then(function (info) {
+            return {
+                name: 'embycredits',
+                available: info.available,
+                supportsMovies: info.supportsMovies,
+                reason: info.available ? null : 'The EmbyCredits plugin is not installed.'
+            };
+        });
+    });
+}
+
+// Length of the matched root when itemPath sits under root (per path segment), else 0.
+// Windows-style paths (drive letter or backslash) compare case-insensitively, as the file
+// system does; POSIX paths stay case-sensitive (/media/movies and /media/Movies can differ).
+function segmentReportingPathMatchLength(itemPath, root) {
+    if (!itemPath || !root) return 0;
+    var raw = String(itemPath) + '|' + String(root);
+    var windows = raw.indexOf('\\') >= 0 || /(^|\|)[A-Za-z]:/.test(raw);
+    var p = String(itemPath).replace(/\\/g, '/');
+    var r = String(root).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!r) return 0;
+    if (windows) { p = p.toLowerCase(); r = r.toLowerCase(); }
+    return (p === r || p.indexOf(r + '/') === 0) ? r.length : 0;
+}
+
+function segmentReportingPathUnder(itemPath, root) {
+    return segmentReportingPathMatchLength(itemPath, root) > 0;
+}
+
+// The item's library: the one whose Location matches the item's path MOST specifically, so a
+// library nested inside another's folder wins over the outer one (#259 review). Two different
+// libraries sharing that same deepest Location is ambiguous: returns { ambiguous: [names] }.
+function segmentReportingFindItemLibrary(itemPath, libraries) {
+    var best = 0, matches = [];
+    (libraries || []).forEach(function (l) {
+        var len = 0;
+        (l.Locations || []).forEach(function (loc) {
+            len = Math.max(len, segmentReportingPathMatchLength(itemPath, loc));
+        });
+        if (len === 0) return;
+        if (len > best) { best = len; matches = [l]; } else if (len === best) { matches.push(l); }
+    });
+    if (matches.length > 1) return { ambiguous: matches.map(function (l) { return l.Name; }) };
+    return matches.length ? { library: matches[0] } : {};
+}
+
+// Emby provider: for each id, find its library by path (an item's Path sits under one of
+// its library's Locations; ids differ between VirtualFolders and the item's ancestors),
+// require both credits-detection flags, then trigger a metadata refresh. Resolves
+// { succeeded, failed, errors }.
+function segmentReportingEmbyDetectCredits(items) {
+    var ids = items.map(function (i) { return String(i && typeof i === 'object' ? i.ItemId : i); });
+    var names = {};
+    items.forEach(function (i) {
+        if (i && typeof i === 'object' && i.ItemName) names[String(i.ItemId)] = i.ItemName;
+    });
+    // errors: "<label>: <reason>" for bulk result dialogs; reasons: the bare reason, for
+    // single-item callers that already name the item.
+    var result = { succeeded: 0, failed: 0, errors: [], reasons: [] };
+    function fail(label, reason) {
+        result.failed++;
+        result.errors.push(label + ': ' + reason);
+        result.reasons.push(reason);
+    }
+
+    return segmentReportingServerSupportsCreditsDetection().then(function (ok) {
+        if (!ok) {
+            ids.forEach(function (id) {
+                fail(names[id] || id, 'Emby built-in credits detection needs Emby Server 4.11 or newer.');
+            });
+            return result;
+        }
+        return Promise.all([
+            ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders')),
+            ApiClient.getJSON(ApiClient.getUrl('Items', { Ids: ids.join(','), Fields: 'Path' }))
+        ]).then(function (res) {
+            var libraries = res[0] || [];
+            var byId = {};
+            ((res[1] && res[1].Items) || []).forEach(function (i) { byId[String(i.Id)] = i; });
+
+            var chain = Promise.resolve();
+            ids.forEach(function (id) {
+                chain = chain.then(function () {
+                    var item = byId[id];
+                    var label = names[id] || (item && item.Name) || id;
+                    var found = item ? segmentReportingFindItemLibrary(item.Path, libraries) : {};
+                    if (found.ambiguous) {
+                        fail(label, 'this item is in more than one library (' + found.ambiguous.join(', ') +
+                            '), so the plugin cannot tell which library\'s credits settings apply.');
+                        return null;
+                    }
+                    var lib = found.library;
+                    if (!lib) {
+                        fail(label, 'could not find this item\'s library.');
+                        return null;
+                    }
+                    var opts = lib.LibraryOptions || {};
+                    if (!opts.EnableCreditsDetection) {
+                        fail(label, 'credits detection is turned off for the "' + lib.Name +
+                            '" library. Turn it on in Emby (Library settings for "' + lib.Name + '").');
+                        return null;
+                    }
+                    if (!opts.EnableCreditsDetectionDuringLibraryScan) {
+                        // Without this flag Emby only detects in its scheduled task, so a refresh
+                        // would report success and detect nothing.
+                        fail(label, 'the "' + lib.Name + '" library runs credits detection only as a ' +
+                            'scheduled task, so it cannot be started for one item. In Emby\'s Library settings ' +
+                            'for "' + lib.Name + '", set credits detection to also run when media is added, ' +
+                            'or run the "Detect Credits" scheduled task.');
+                        return null;
+                    }
+                    return ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('Items/' + id + '/Refresh', {
+                            MetadataRefreshMode: 'FullRefresh',
+                            ImageRefreshMode: 'Default',
+                            ReplaceAllMetadata: false,
+                            ReplaceAllImages: false
+                        })
+                    }).then(function () { result.succeeded++; }, function (err) {
+                        fail(label, (err && err.message) || 'refresh failed');
+                    });
+                });
+            });
+            return chain.then(function () { return result; });
+        });
     });
 }
 
@@ -599,6 +819,7 @@ function segmentReportingResolveItemTypes(items) {
 }
 
 var segmentReportingPreferencesCache = null;
+var segmentReportingPreferencesLoadFailed = false;
 
 function segmentReportingLoadPreferences() {
     if (segmentReportingPreferencesCache !== null) {
@@ -606,12 +827,18 @@ function segmentReportingLoadPreferences() {
     }
     return segmentReportingApiCall('preferences', 'GET')
         .then(function (prefs) {
+            segmentReportingPreferencesLoadFailed = false;
             segmentReportingPreferencesCache = prefs || {};
             return segmentReportingPreferencesCache;
         })
-        .catch(function () {
-            segmentReportingPreferencesCache = {};
-            return segmentReportingPreferencesCache;
+        .catch(function (err) {
+            // A failed read is not "no preferences": leave the cache empty so the next call
+            // retries, and flag it so a caller that MUST honor a saved choice (the credits
+            // detector) can refuse instead of using a default (#265 review). Callers that only
+            // style the page still get {} and fall back to their defaults.
+            console.error('Segment Reporting: preferences could not be read', err);
+            segmentReportingPreferencesLoadFailed = true;
+            return {};
         });
 }
 
@@ -855,9 +1082,36 @@ function segmentReportingBulkDetectCredits(items) {
         return Promise.resolve(null);
     }
 
-    var msg = 'Detect credits for ' + items.length + ' item(s) using EmbyCredits? This runs in the background and may take a while.';
-    if (!confirm(msg)) return Promise.resolve(null);
+    return segmentReportingGetCreditsProvider().then(function (provider) {
+        if (!provider.available) {
+            // Refuse before the confirm: nothing is sent, and the dialog names the real reason
+            // instead of offering a detector that will not be used (#265 review).
+            var reason = provider.reason || 'Credits detection is not available.';
+            segmentReportingShowError(reason);
+            return { succeeded: 0, failed: items.length, errors: [reason] };
+        }
+        var who = provider.name === 'emby' ? 'Emby\'s built-in credits detection' : 'EmbyCredits';
+        var msg = 'Detect credits for ' + items.length + ' item(s) using ' + who + '? This runs in the background and may take a while.';
+        if (!confirm(msg)) return null;
 
+        if (provider.name === 'emby') {
+            segmentReportingShowLoading();
+            return segmentReportingEmbyDetectCredits(items).then(function (result) {
+                segmentReportingHideLoading();
+                segmentReportingShowBulkResult('Credits detection started', result);
+                return result;
+            }, function (err) {
+                segmentReportingHideLoading();
+                var result = { succeeded: 0, failed: items.length, errors: [(err && err.message) || 'Credits detection failed'] };
+                segmentReportingShowBulkResult('Credits detection started', result);
+                return result;
+            });
+        }
+        return segmentReportingBulkDetectCreditsViaEmbyCredits(items);
+    });
+}
+
+function segmentReportingBulkDetectCreditsViaEmbyCredits(items) {
     segmentReportingShowLoading();
 
     var succeeded = 0;
@@ -896,7 +1150,9 @@ function segmentReportingBulkDetectCredits(items) {
                     movies.forEach(function (m) { failed++; errors.push(m.name + ': ' + reason); });
                     return null;
                 }
-                return segmentReportingDetectMovieCredits(movies.map(function (m) { return m.id; }))
+                // EmbyCredits directly: this run was confirmed for EmbyCredits, and re-reading the
+                // provider here could switch detectors mid-run (#265 review).
+                return segmentReportingDetectMovieCreditsViaEmbyCredits(movies.map(function (m) { return m.id; }))
                     .then(function () { succeeded += movies.length; })
                     .catch(function (err) {
                         failed += movies.length;
@@ -1986,6 +2242,9 @@ function getSegmentReportingHelpers() {
         createSegmentChart: segmentReportingCreateSegmentChart,
         checkCreditsDetector: segmentReportingCheckCreditsDetector,
         getCreditsDetectorInfo: segmentReportingGetCreditsDetectorInfo,
+        getCreditsProvider: segmentReportingGetCreditsProvider,
+        serverSupportsCreditsDetection: segmentReportingServerSupportsCreditsDetection,
+        getServerCreditsSupport: segmentReportingGetServerCreditsSupport,
         creditsDetectorCall: segmentReportingCreditsDetectorCall,
         detectMovieCredits: segmentReportingDetectMovieCredits,
         loadPreferences: segmentReportingLoadPreferences,
