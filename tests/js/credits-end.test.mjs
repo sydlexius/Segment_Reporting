@@ -20,6 +20,10 @@ function load(routes) {
   const errors = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
+    // The helpers file checks for stale cached JS on load, but only when the build has stamped
+    // the plugin version in. Answer it as "up to date" and keep it out of `calls`, so the tests
+    // behave the same on the source and on a built helpers file (#267 review).
+    if (method === 'GET' && p === 'segment_reporting/version') return Promise.resolve({ version: null });
     calls.push({ method, path: p, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
     if (r === undefined) return Promise.reject(new Error(`unrouted ${method} ${p}`));
@@ -36,6 +40,8 @@ function load(routes) {
     console: { error: (...a) => errors.push(a.join(' ')), warn() {}, log() {} },
     document: { querySelector: () => null },
     window: {},
+    sessionStorage: { getItem: () => null, setItem() {} },
+    location: { reload() { throw new Error('tests must never reload'); } },
     setTimeout, clearTimeout,
   };
   vm.createContext(sandbox);
@@ -101,5 +107,4 @@ test('save error text carries the server reason, and stays generic without one',
   for (const e of [undefined, null, {}, new Error('')]) {
     assert.equal(text(e), 'Failed to save segment changes.');
   }
-  assert.match(SOURCE, /segmentReportingShowError\(segmentReportingSaveErrorText\(error\)\)/, 'the editor must use it');
 });

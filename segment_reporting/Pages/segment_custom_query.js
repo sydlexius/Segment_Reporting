@@ -1865,17 +1865,22 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
 
         function confirmDeleteGroup(tr, rowData, groupType) {
             var markers = [];
+            // Credits go FIRST: if the server refuses one (a stale row hid a CreditsEnd), nothing
+            // has been deleted yet, so "Both" can never leave the item half-deleted (#267 review).
+            if (groupType === 'credits' || groupType === 'both') {
+                // CreditsEnd (Emby 4.11+) before CreditsStart: the server refuses to remove a
+                // CreditsStart that would leave a CreditsEnd behind (#260). Listed only when the
+                // row has one; when CreditsEndTicks is not in the results, sent anyway (deleting
+                // an absent marker is a no-op the server does not write to Emby).
+                var hasEndColumn = Object.prototype.hasOwnProperty.call(rowData, 'CreditsEndTicks');
+                if (creditsEndSupported && (!hasEndColumn || rowData['CreditsEndTicks'] != null)) {
+                    markers.push('CreditsEnd');
+                }
+                markers.push('CreditsStart');
+            }
             if (groupType === 'intros' || groupType === 'both') {
                 markers.push('IntroStart');
                 markers.push('IntroEnd');
-            }
-            if (groupType === 'credits' || groupType === 'both') {
-                // CreditsEnd (Emby 4.11+) first: the server refuses to remove a CreditsStart that
-                // would leave a CreditsEnd behind (#260). Always sent: the row may be stale (a
-                // CreditsEnd detected after the query ran), and deleting an absent marker is a
-                // no-op the server does not even write to Emby.
-                if (creditsEndSupported) markers.push('CreditsEnd');
-                markers.push('CreditsStart');
             }
 
             if (markers.length === 0) return;
