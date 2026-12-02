@@ -141,3 +141,56 @@ test('a minify that crashes partway is recovered by the next one', () => {
     assert.deepEqual(snapshot(dir), before, 'crash at file ' + after);
   }
 });
+
+// #269 review: a stop after the ledger lists the minified hash but before the file is
+// replaced. The file still holds the patched source; the ledger lists both hashes, so
+// either state is recognized as output and restored from its backup.
+test('a stop between journaling the output hash and writing the file is recovered', () => {
+  for (const at of ['1', '5']) {
+    const dir = scratch();
+    const before = snapshot(dir);
+    assert.throws(() => execFileSync(process.execPath, [path.join(dir, 'scripts', 'build-js.mjs'), 'minify'],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, BUILD_JS_CRASH_AFTER_JOURNAL: at }, stdio: 'pipe' }), /status 3|exit code 3|Command failed/);
+    const ledger = JSON.parse(fs.readFileSync(path.join(dir, 'obj', 'js-backup', '.minified.json'), 'utf8'));
+    assert.ok(Object.values(ledger).some((v) => Array.isArray(v) && v.length === 2), 'the in-flight file lists both hashes');
+    run(dir, 'minify');
+    run(dir, 'restore');
+    assert.deepEqual(snapshot(dir), before, 'stop after journal #' + at);
+  }
+});
+
+// #269 review: an existing but unreadable ledger must stop the run before anything changes,
+// never be read as "no earlier run" (which would back up minified output over the sources).
+test('an unreadable ledger stops minify before Pages/ or the backups change', () => {
+  const dir = scratch();
+  const before = snapshot(dir);
+  assert.throws(() => execFileSync(process.execPath, [path.join(dir, 'scripts', 'build-js.mjs'), 'minify'],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, BUILD_JS_CRASH_AT: '3' }, stdio: 'pipe' }));
+  const backupDir = path.join(dir, 'obj', 'js-backup');
+  const backups = Object.fromEntries(fs.readdirSync(backupDir).filter((f) => /\.(js|html)$/.test(f))
+    .map((f) => [f, fs.readFileSync(path.join(backupDir, f), 'utf8')]));
+  const pagesAfterCrash = snapshot(dir);
+  fs.writeFileSync(path.join(backupDir, '.minified.json'), '{"segment_reporting_helpers.js": ["ab');
+  let err;
+  try {
+    execFileSync(process.execPath, [path.join(dir, 'scripts', 'build-js.mjs'), 'minify'], { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
+  } catch (e) { err = e; }
+  assert.ok(err, 'minify must fail on an unreadable ledger');
+  assert.match(String(err.stderr), /unreadable .*minified\.json.*Nothing was changed/s);
+  assert.deepEqual(snapshot(dir), pagesAfterCrash, 'Pages/ untouched');
+  for (const [f, content] of Object.entries(backups)) {
+    assert.equal(fs.readFileSync(path.join(backupDir, f), 'utf8'), content, 'backup untouched: ' + f);
+  }
+  // The documented way out works: restore from the backups.
+  run(dir, 'restore');
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test('every file write is atomic: no temp files are left after minify and restore', () => {
+  const dir = scratch();
+  run(dir, 'minify');
+  run(dir, 'restore');
+  const leftovers = [path.join(dir, 'Pages'), path.join(dir, 'obj', 'js-backup')]
+    .flatMap((d) => fs.readdirSync(d).filter((f) => f.includes('.tmp-')));
+  assert.deepEqual(leftovers, []);
+});

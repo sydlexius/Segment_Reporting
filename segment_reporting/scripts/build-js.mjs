@@ -88,7 +88,7 @@ function stripCacheBust() {
             /getConfigurationResourceUrl\('([^']+?)\.v\d+_\d+_\d+_\d+\.js'\)/g,
             `getConfigurationResourceUrl('$1.js')`
         );
-        fs.writeFileSync(filePath, content);
+        writeAtomic(filePath, content);
     }
 
     for (const file of HTML_FILES) {
@@ -98,7 +98,7 @@ function stripCacheBust() {
             /data-controller="__plugin\/([^"]+?)\.v\d+_\d+_\d+_\d+\.js"/g,
             `data-controller="__plugin/$1.js"`
         );
-        fs.writeFileSync(filePath, content);
+        writeAtomic(filePath, content);
     }
 
     // Restore helpers.js plugin version placeholder
@@ -108,7 +108,7 @@ function stripCacheBust() {
         /SEGMENT_REPORTING_PLUGIN_VERSION = '[^']+'/,
         "SEGMENT_REPORTING_PLUGIN_VERSION = '__PLUGIN_VERSION__'"
     );
-    fs.writeFileSync(helpersPath, helpersContent);
+    writeAtomic(helpersPath, helpersContent);
 }
 
 /**
@@ -127,7 +127,7 @@ function patchCacheBust(tag, version) {
             /getConfigurationResourceUrl\('([^']+)\.js'\)/g,
             `getConfigurationResourceUrl('$1.${tag}.js')`
         );
-        fs.writeFileSync(filePath, content);
+        writeAtomic(filePath, content);
     }
 
     // Patch HTML files: version data-controller paths
@@ -138,7 +138,7 @@ function patchCacheBust(tag, version) {
             /data-controller="__plugin\/([^"]+)\.js"/g,
             `data-controller="__plugin/$1.${tag}.js"`
         );
-        fs.writeFileSync(filePath, content);
+        writeAtomic(filePath, content);
     }
 
     // Patch helpers.js: embed the plugin version for runtime staleness detection
@@ -148,7 +148,7 @@ function patchCacheBust(tag, version) {
         "'__PLUGIN_VERSION__'",
         `'${version}'`
     );
-    fs.writeFileSync(helpersPath, helpersContent);
+    writeAtomic(helpersPath, helpersContent);
 }
 
 /**
@@ -175,35 +175,83 @@ async function buildChart() {
 
     const code = output[0].code;
     const outPath = path.join(pagesDir, CHART_OUTPUT);
-    fs.writeFileSync(outPath, code);
+    writeAtomic(outPath, code);
 
     const sizeKB = (Buffer.byteLength(code, 'utf8') / 1024).toFixed(1);
     console.log('  ' + CHART_OUTPUT + ': 195.0 KB -> ' + sizeKB + ' KB');
+}
+
+/**
+ * Replace a file atomically (temp file in the same directory, then rename), so an interrupted
+ * run leaves either the old content or the new, never a truncated file that matches no ledger
+ * hash and would be mistaken for a source (#269 review).
+ */
+function writeAtomic(filePath, data) {
+    const tmp = filePath + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, filePath);
+}
+
+function sha256Of(data) {
+    return crypto.createHash('sha256').update(data).digest('hex');
 }
 
 function sha256(filePath) {
     return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-/** The ledger: { file: sha256 of the output minify wrote for it }. Unreadable = empty. */
+/**
+ * The ledger: { file: [sha256, ...] }, every hash a file may hold that is output this script
+ * wrote (normally one; two while a write is in flight, see recordOutput).
+ * Missing = no earlier run to recover from. Present but unreadable = STOP: treating it as empty
+ * would back up minified output over the preserved sources (#269 review).
+ */
 function readLedger() {
     if (!fs.existsSync(markerPath)) return {};
+    let ledger;
     try {
-        return JSON.parse(fs.readFileSync(markerPath, 'utf8')) || {};
+        ledger = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
     } catch (e) {
-        console.error('  Ignoring unreadable ' + markerPath + ': ' + e.message);
-        return {};
+        throw new Error('unreadable ' + markerPath + ' (' + e.message + '). Nothing was changed. '
+            + 'Restore Pages/ from git (git checkout -- segment_reporting/Pages), then delete obj/js-backup/.');
     }
+    if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) {
+        throw new Error('malformed ' + markerPath + '. Nothing was changed. '
+            + 'Restore Pages/ from git (git checkout -- segment_reporting/Pages), then delete obj/js-backup/.');
+    }
+    return ledger;
+}
+
+function saveLedger(ledger) {
+    writeAtomic(markerPath, JSON.stringify(ledger, null, 2));
+}
+
+/** Record the file's current content as output (after a write that is already done). */
+function recordOutput(ledger, file) {
+    ledger[file] = [sha256(path.join(pagesDir, file))];
+    saveLedger(ledger);
 }
 
 /**
- * Record one file's output as soon as it is written, so an interrupted run still leaves an
- * accurate ledger for the files it already changed.
+ * Replace an output file, journaled: the ledger first lists BOTH the current hash and the
+ * intended one, then the file is replaced atomically, then the ledger keeps only the new hash.
+ * A stop at any point leaves the file at a hash the ledger lists, so recovery restores it from
+ * its backup instead of mistaking it for a source (#269 review).
  */
-function recordOutput(ledger, file) {
-    ledger[file] = sha256(path.join(pagesDir, file));
-    fs.writeFileSync(markerPath, JSON.stringify(ledger, null, 2));
+function writeOutput(ledger, file, data) {
+    const filePath = path.join(pagesDir, file);
+    const next = sha256Of(data);
+    ledger[file] = [...new Set([...(ledger[file] || []), next])];
+    saveLedger(ledger);
+    if (process.env.BUILD_JS_CRASH_AFTER_JOURNAL && Number(process.env.BUILD_JS_CRASH_AFTER_JOURNAL) === ++journalCount) {
+        console.error('  BUILD_JS_CRASH_AFTER_JOURNAL: exiting between the journal and the write');
+        process.exit(3);
+    }
+    writeAtomic(filePath, data);
+    ledger[file] = [next];
+    saveLedger(ledger);
 }
+let journalCount = 0;
 
 /**
  * Put Pages/ back to sources, one file at a time, before a new minify:
@@ -221,14 +269,17 @@ function returnOutputsToSources() {
     for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
         const filePath = path.join(pagesDir, file);
         const backupPath = path.join(backupDir, file);
-        if (ledger[file] && fs.existsSync(filePath) && sha256(filePath) === ledger[file]) {
+        const known = [].concat(ledger[file] || []);
+        if (known.length > 0 && fs.existsSync(filePath) && known.includes(sha256(filePath))) {
             if (!fs.existsSync(backupPath)) {
                 throw new Error(file + ' is minify output but its backup is missing; restore Pages/ from git.');
             }
-            fs.copyFileSync(backupPath, filePath);
+            writeAtomic(filePath, fs.readFileSync(backupPath));
             recovered++;
         }
     }
+    // Pages/ is all sources now; drop the ledger atomically-safe (a stop before this line just
+    // repeats the same idempotent recovery next time).
     fs.rmSync(markerPath, { force: true });
     if (recovered > 0) {
         console.log('  Recovered ' + recovered + ' file(s) left minified by an earlier run.');
@@ -252,7 +303,7 @@ async function minifyJS() {
     // Back up JS and HTML files (all sources now)
     for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
         const filePath = path.join(pagesDir, file);
-        fs.writeFileSync(path.join(backupDir, file), fs.readFileSync(filePath, 'utf8'));
+        writeAtomic(path.join(backupDir, file), fs.readFileSync(filePath, 'utf8'));
     }
 
     // Patch cache-busting version tags into JS and HTML files, recording each as output
@@ -285,8 +336,7 @@ async function minifyJS() {
             process.exit(3);
         }
 
-        fs.writeFileSync(filePath, result.code);
-        recordOutput(ledger, file);
+        writeOutput(ledger, file, result.code);
 
         const origKB = (Buffer.byteLength(
             fs.readFileSync(path.join(backupDir, file), 'utf8'), 'utf8'
@@ -307,7 +357,7 @@ function restoreJS() {
     for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
         const backupPath = path.join(backupDir, file);
         if (fs.existsSync(backupPath)) {
-            fs.copyFileSync(backupPath, path.join(pagesDir, file));
+            writeAtomic(path.join(pagesDir, file), fs.readFileSync(backupPath));
             restored++;
         }
     }
