@@ -853,12 +853,14 @@ to run.
 
 **The "Detect Credits" buttons are not visible**
 
-- These buttons only appear when the
+- If you chose **EmbyCredits** under Settings > Credits Detection (the
+  default), these buttons only appear when the
   [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin is installed
-  and running on the same Emby server. Install EmbyCredits separately if you
-  want automatic credits detection.
-- On movies, **Detect Credits** additionally needs EmbyCredits 2.9.3.3 or
-  newer. Update EmbyCredits from the Emby plugin catalog to get it.
+  and running on the same Emby server. Install EmbyCredits separately, or
+  switch to Emby built-in detection on Emby 4.11 or newer.
+- If you chose **EmbyCredits**, **Detect Credits** on movies additionally needs
+  EmbyCredits 2.9.3.3 or newer. Update EmbyCredits from the Emby plugin catalog
+  to get it.
 - If you chose **Emby built-in detection** under Settings > Credits Detection,
   the buttons need Emby Server 4.11 or newer. Season, series, and library-wide
   detect buttons are always hidden with that option.

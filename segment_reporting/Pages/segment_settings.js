@@ -130,17 +130,23 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             var status = view.querySelector('#creditsProviderStatus');
             var embyOption = select.querySelector('option[value="emby"]');
 
-            Promise.all([helpers.serverSupportsCreditsDetection(), helpers.getCreditsDetectorInfo()])
+            Promise.all([helpers.getServerCreditsSupport(), helpers.getCreditsDetectorInfo()])
                 .then(function (res) {
-                    var serverOk = res[0];
+                    var server = res[0];
+                    var serverOk = server.ok;
                     var ec = res[1];
-                    // Keep a saved 'emby' choice selectable so it can be seen and changed back.
-                    embyOption.disabled = !serverOk && select.value !== 'emby';
+                    // Keep a saved 'emby' choice selectable so it can be seen and changed back, and
+                    // never disable it on a failed lookup: the server may well be 4.11.
+                    embyOption.disabled = server.known && !serverOk && select.value !== 'emby';
 
                     if (select.value === 'emby') {
-                        status.textContent = serverOk
-                            ? 'Detection runs in Emby. Turn on credits detection in Emby for each library you want covered (Library settings).'
-                            : 'This server is older than Emby 4.11, so built-in credits detection is not available. Detect Credits buttons are hidden.';
+                        if (serverOk) {
+                            status.textContent = 'Detection runs in Emby. Turn on credits detection in Emby for each library you want covered (Library settings).';
+                        } else if (!server.known) {
+                            status.textContent = 'The Emby server version could not be read, so Detect Credits buttons are hidden for now. Reload this page to try again.';
+                        } else {
+                            status.textContent = 'This server is older than Emby 4.11, so built-in credits detection is not available. Detect Credits buttons are hidden.';
+                        }
                     } else if (!ec.available) {
                         status.textContent = 'EmbyCredits is not installed, so Detect Credits buttons are hidden.';
                     } else {

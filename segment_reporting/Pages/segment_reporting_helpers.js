@@ -601,37 +601,56 @@ function segmentReportingDetectMovieCreditsViaEmbyCredits(movieIds) {
 var SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER = '4.11.0.0';
 var segmentReportingServerCreditsPromise = null;
 
-function segmentReportingServerSupportsCreditsDetection() {
+// Resolves { ok, known }: known=false means the version could not be read (not "too old").
+function segmentReportingGetServerCreditsSupport() {
     if (!segmentReportingServerCreditsPromise) {
         segmentReportingServerCreditsPromise = Promise.resolve()
             .then(function () { return ApiClient.getPublicSystemInfo(); })
             .then(function (info) {
-                return !!(info && info.Version) &&
-                    segmentReportingCompareVersions(info.Version, SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER) >= 0;
+                return {
+                    known: true,
+                    ok: !!(info && info.Version) &&
+                        segmentReportingCompareVersions(info.Version, SEGMENT_REPORTING_EMBY_CREDITS_MIN_SERVER) >= 0
+                };
             })
             .catch(function (err) {
                 // A failed read is not an answer: do not cache it, or one network blip pins
                 // "older than 4.11" for the whole page session.
                 console.error('Segment Reporting: server version lookup failed', err);
                 segmentReportingServerCreditsPromise = null;
-                return false;
+                return { ok: false, known: false };
             });
     }
     return segmentReportingServerCreditsPromise;
+}
+
+function segmentReportingServerSupportsCreditsDetection() {
+    return segmentReportingGetServerCreditsSupport().then(function (s) { return s.ok; });
 }
 
 // Resolves { name, available, supportsMovies, reason }. A provider that is selected but not
 // usable stays selected and reports why: detection must not silently switch providers.
 function segmentReportingGetCreditsProvider() {
     return segmentReportingLoadPreferences().then(function () {
+        if (segmentReportingPreferencesLoadFailed) {
+            // The saved choice is unknown: never fall back to a default detector (#265 review).
+            return {
+                name: null,
+                available: false,
+                supportsMovies: false,
+                reason: 'Your Segment Reporting settings could not be read, so the selected credits detector is unknown. Reload the page and try again.'
+            };
+        }
         var name = segmentReportingGetPreference('creditsDetectionProvider') === 'emby' ? 'emby' : 'embycredits';
         if (name === 'emby') {
-            return segmentReportingServerSupportsCreditsDetection().then(function (ok) {
+            return segmentReportingGetServerCreditsSupport().then(function (s) {
                 return {
                     name: 'emby',
-                    available: ok,
-                    supportsMovies: ok,
-                    reason: ok ? null : 'Emby built-in credits detection needs Emby Server 4.11 or newer.'
+                    available: s.ok,
+                    supportsMovies: s.ok,
+                    reason: s.ok ? null : (s.known
+                        ? 'Emby built-in credits detection needs Emby Server 4.11 or newer.'
+                        : 'The Emby server version could not be read. Reload the page and try again.')
                 };
             });
         }
@@ -787,6 +806,7 @@ function segmentReportingResolveItemTypes(items) {
 }
 
 var segmentReportingPreferencesCache = null;
+var segmentReportingPreferencesLoadFailed = false;
 
 function segmentReportingLoadPreferences() {
     if (segmentReportingPreferencesCache !== null) {
@@ -794,12 +814,18 @@ function segmentReportingLoadPreferences() {
     }
     return segmentReportingApiCall('preferences', 'GET')
         .then(function (prefs) {
+            segmentReportingPreferencesLoadFailed = false;
             segmentReportingPreferencesCache = prefs || {};
             return segmentReportingPreferencesCache;
         })
-        .catch(function () {
-            segmentReportingPreferencesCache = {};
-            return segmentReportingPreferencesCache;
+        .catch(function (err) {
+            // A failed read is not "no preferences": leave the cache empty so the next call
+            // retries, and flag it so a caller that MUST honor a saved choice (the credits
+            // detector) can refuse instead of using a default (#265 review). Callers that only
+            // style the page still get {} and fall back to their defaults.
+            console.error('Segment Reporting: preferences could not be read', err);
+            segmentReportingPreferencesLoadFailed = true;
+            return {};
         });
 }
 
@@ -1100,7 +1126,9 @@ function segmentReportingBulkDetectCreditsViaEmbyCredits(items) {
                     movies.forEach(function (m) { failed++; errors.push(m.name + ': ' + reason); });
                     return null;
                 }
-                return segmentReportingDetectMovieCredits(movies.map(function (m) { return m.id; }))
+                // EmbyCredits directly: this run was confirmed for EmbyCredits, and re-reading the
+                // provider here could switch detectors mid-run (#265 review).
+                return segmentReportingDetectMovieCreditsViaEmbyCredits(movies.map(function (m) { return m.id; }))
                     .then(function () { succeeded += movies.length; })
                     .catch(function (err) {
                         failed += movies.length;
@@ -2192,6 +2220,7 @@ function getSegmentReportingHelpers() {
         getCreditsDetectorInfo: segmentReportingGetCreditsDetectorInfo,
         getCreditsProvider: segmentReportingGetCreditsProvider,
         serverSupportsCreditsDetection: segmentReportingServerSupportsCreditsDetection,
+        getServerCreditsSupport: segmentReportingGetServerCreditsSupport,
         creditsDetectorCall: segmentReportingCreditsDetectorCall,
         detectMovieCredits: segmentReportingDetectMovieCredits,
         loadPreferences: segmentReportingLoadPreferences,

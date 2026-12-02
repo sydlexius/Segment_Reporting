@@ -15,6 +15,10 @@ function load(routes, prefs = {}) {
   const calls = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
+    // A built helpers file checks for stale cached JS on load (only when the plugin version is
+    // stamped in). Answer it as up to date and keep it out of `calls`, so these tests behave the
+    // same on the source and on a built file (#265 review).
+    if (method === 'GET' && p === 'segment_reporting/version') return Promise.resolve({ version: null });
     calls.push({ method, path: p, url, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
     if (r === undefined) return Promise.reject(new Error(`unrouted ${method} ${p}`));
@@ -37,7 +41,7 @@ function load(routes, prefs = {}) {
     confirm: () => true,
     document: { querySelector: () => null, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }) },
     window: {}, sessionStorage: { getItem: () => null, setItem() {} }, localStorage: { getItem: () => null, setItem() {} },
-    location: { reload() {} }, setTimeout, clearTimeout,
+    location: { reload() { throw new Error('tests must never reload'); } }, setTimeout, clearTimeout,
   };
   vm.createContext(sandbox);
   vm.runInContext(SOURCE, sandbox, { filename: 'segment_reporting_helpers.js' });
@@ -45,8 +49,8 @@ function load(routes, prefs = {}) {
   sandbox.segmentReportingShowError = () => {};
   sandbox.segmentReportingShowLoading = () => {};
   sandbox.segmentReportingHideLoading = () => {};
-  sandbox.segmentReportingPreferencesCache = prefs; // preload preferences
-  return { h: sandbox.getSegmentReportingHelpers(), calls };
+  sandbox.segmentReportingPreferencesCache = prefs; // preload preferences (null = read them)
+  return { h: sandbox.getSegmentReportingHelpers(), calls, sandbox };
 }
 
 const PLUGINS = (v) => [{ Name: 'Segment Reporting', Version: '1.5.0.1' },
@@ -331,4 +335,68 @@ test('server version: a failed lookup is retried, not cached', async () => {
   fail = false;
   assert.equal(await h.serverSupportsCreditsDetection(), true);
   assert.equal(calls.length, 2);
+});
+
+// #265 review: a failed preferences read must not pick a detector for the user.
+test('unreadable preferences: no detector is used, and the reason says why', async () => {
+  const { h, calls } = load({
+    'GET segment_reporting/preferences': new Error('network down'),
+    'GET Plugins': PLUGINS('2.9.3.4'),
+  }, null);
+  const p = await h.getCreditsProvider();
+  assert.equal(p.available, false);
+  assert.equal(p.name, null);
+  assert.match(p.reason, /settings could not be read/);
+  assert.equal(calls.some((c) => c.path === 'Plugins'), false, 'must not fall back to probing EmbyCredits');
+});
+
+test('unreadable preferences are retried on the next call', async () => {
+  let fail = true;
+  const { h } = load({
+    'GET segment_reporting/preferences': () => (fail ? Promise.reject(new Error('blip')) : { creditsDetectionProvider: 'emby' }),
+    'GET System/Info/Public': SERVER('4.11.0.21'),
+  }, null);
+  assert.equal((await h.getCreditsProvider()).available, false);
+  fail = false;
+  const p = await h.getCreditsProvider();
+  assert.equal(p.name, 'emby');
+  assert.equal(p.available, true);
+});
+
+// #265 review: "could not read the version" is not "older than 4.11".
+test('server version lookup failure is reported as unknown, not too old', async () => {
+  const { h } = load({ 'GET System/Info/Public': new Error('blip') }, { creditsDetectionProvider: 'emby' });
+  const s = await h.getServerCreditsSupport();
+  assert.deepEqual({ ok: s.ok, known: s.known }, { ok: false, known: false });
+  const p = await h.getCreditsProvider();
+  assert.equal(p.available, false);
+  assert.match(p.reason, /could not be read/);
+  assert.doesNotMatch(p.reason, /4\.11/);
+});
+
+test('an old server is reported as known and too old', async () => {
+  const { h } = load({ 'GET System/Info/Public': SERVER('4.10.1.0') });
+  const s = await h.getServerCreditsSupport();
+  assert.deepEqual({ ok: s.ok, known: s.known }, { ok: false, known: true });
+});
+
+// #265 review: the movie step of a run confirmed for EmbyCredits must stay on EmbyCredits, even
+// if the saved provider changes while the confirm dialog is open (no second provider lookup).
+test('a run confirmed for EmbyCredits sends movies to EmbyCredits, never to Emby', async () => {
+  const { h, calls, sandbox } = load({
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'GET System/Info/Public': SERVER('4.11.0.21'),
+    'GET Library/VirtualFolders': VF(true),
+    'GET Items': ITEMS(['139', 'Movie', '/media/Movies/A (2026)/A.mp4']),
+    'POST CreditsDetector/DetectMovies': { Success: true },
+    'POST Items/139/Refresh': '',
+  }, { creditsDetectionProvider: 'embycredits' });
+  sandbox.confirm = () => {
+    sandbox.segmentReportingPreferencesCache = { creditsDetectionProvider: 'emby' };
+    return true;
+  };
+  const r = await h.bulkDetectCredits(['139']);
+  assert.equal(r.succeeded, 1);
+  assert.equal(calls.filter((c) => c.path === 'CreditsDetector/DetectMovies').length, 1);
+  assert.equal(calls.filter((c) => /Refresh/.test(c.path)).length, 0, 'must not switch to Emby mid-run');
 });
