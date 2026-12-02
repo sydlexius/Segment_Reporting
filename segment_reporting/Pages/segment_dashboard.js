@@ -427,8 +427,10 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 }
             }
 
-            // Check for EmbyCredits plugin and show/hide detect buttons
-            helpers.checkCreditsDetector().then(function (available) {
+            // Library-wide detect buttons drive EmbyCredits' own bulk endpoints (TriggerDetection,
+            // ProcessSeries), so they only show with the EmbyCredits provider selected (#259).
+            helpers.getCreditsProvider().then(function (provider) {
+                var available = provider.name === 'embycredits' && provider.available;
                 creditsDetectorAvailable = available;
                 var btnDetect = view.querySelector('#btnDetectAllCredits');
                 if (btnDetect) {

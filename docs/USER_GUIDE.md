@@ -736,6 +736,39 @@ access them through direct navigation or custom queries.
 > **Tip:** This is useful if you have movie libraries where intro/credits
 > detection is not relevant and you want a cleaner dashboard view.
 
+### Credits Detection
+
+The **Credits detector** setting chooses what the **Detect Credits** buttons
+start:
+
+| Option | What it uses | Covers |
+|--------|--------------|--------|
+| **EmbyCredits plugin (default)** | The [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin | Episodes; movies with EmbyCredits 2.9.3.3 or newer. Season and series **Detect All** / **Detect Missing** use EmbyCredits' own bulk detection. |
+| **Emby built-in detection** | Emby Server's own credits detection (Emby 4.11 or newer) | Episodes and movies, one item at a time. Season, series, and library-wide detect buttons are hidden with this option. |
+
+A status line under the setting shows what is available on your server (for
+example, the installed EmbyCredits version and whether it can detect movies).
+The setting stays as chosen even when the selected detector is not available;
+the Detect Credits buttons are then hidden rather than switching detectors
+behind your back.
+
+**Turning on Emby's built-in credits detection.** Emby 4.11 detects credits
+only for libraries where it is turned on, and it is off by default. In Emby,
+open **Library**, edit the library, and set credits detection to run both as a
+scheduled task and when media is added. Do this for each library you want
+covered. Emby has no way to start detection for one item directly; the plugin
+asks Emby to refresh the item, and Emby only detects during a refresh when
+credits detection is set to also run when media is added. If a library is off,
+or set to the scheduled task only, pressing **Detect Credits** tells you which
+library to change instead of starting a detection that would do nothing. For a
+scheduled-task-only library, run Emby's **Detect Credits** scheduled task
+instead.
+
+With Emby's detector, pressing **Detect Credits** asks Emby to refresh that
+item's metadata, which runs credits detection. New markers appear in the
+plugin after the next sync. Emby 4.11 can also add a **Credits End** marker
+when a scene follows the credits; this plugin does not show that marker yet.
+
 ### Cache Management
 
 The bottom of the Settings page shows cache statistics and maintenance tools:
@@ -827,12 +860,17 @@ to run.
 
 **The "Detect Credits" buttons are not visible**
 
-- These buttons only appear when the
+- If you chose **EmbyCredits** under Settings > Credits Detection (the
+  default), these buttons only appear when the
   [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin is installed
-  and running on the same Emby server. Install EmbyCredits separately if you
-  want automatic credits detection.
-- On movies, **Detect Credits** additionally needs EmbyCredits 2.9.3.3 or
-  newer. Update EmbyCredits from the Emby plugin catalog to get it.
+  and running on the same Emby server. Install EmbyCredits separately, or
+  switch to Emby built-in detection on Emby 4.11 or newer.
+- If you chose **EmbyCredits**, **Detect Credits** on movies additionally needs
+  EmbyCredits 2.9.3.3 or newer. Update EmbyCredits from the Emby plugin catalog
+  to get it.
+- If you chose **Emby built-in detection** under Settings > Credits Detection,
+  the buttons need Emby Server 4.11 or newer. Season, series, and library-wide
+  detect buttons are always hidden with that option.
 
 **"Detect Credits" reports a failure with a message from EmbyCredits**
 

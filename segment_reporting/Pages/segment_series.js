@@ -30,7 +30,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var activeEditor = null;  // current createInlineEditor instance
         var selectedItems = {};  // seasonId -> { itemId: true } for multi-select
         var listenersAttached = false;
-        var creditsDetectorAvailable = false;
+        var creditsDetectorAvailable = false; // EmbyCredits selected + installed: season/series bulk detect
+        var creditsItemDetect = false;        // selected provider can detect a single episode
         // Emby 4.11+ CreditsEnd column (#260); read-only, shown only when the server supports it.
         var creditsEndSupported = false;
         var currentFilter = 'all';
@@ -616,11 +617,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 setCreditsToEnd(row, ep);
             }));
 
-            if (creditsDetectorAvailable) {
+            if (creditsItemDetect) {
                 menu.appendChild(helpers.createMenuItem('Detect Credits', true, colors, function (e) {
                     e.stopPropagation();
                     menu.remove();
-                    detectCreditsForEpisode(row, ep);
+                    detectCreditsForEpisode(ep, buttonEl);
                 }));
             }
 
@@ -1316,20 +1317,15 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             );
         }
 
-        function detectCreditsForEpisode(row, ep) {
-            var btn = row.querySelector('.btn-detect-credits');
-            if (!btn) return;
-
-            helpers.withButtonLoading(btn, '...',
-                helpers.creditsDetectorCall('ProcessEpisode', { ItemId: ep.ItemId })
-                    .then(function () {
-                        helpers.showSuccess('Credits detection queued for "' + (ep.ItemName || 'this episode') + '". Results will appear after the next sync.');
-                    })
-                    .catch(function (error) {
-                        console.error('Credits detection failed:', error);
-                        helpers.showError('Credits detection failed for this episode: ' + ((error && error.message) || 'unknown error'));
-                    })
-            );
+        // Single-episode detect via the selected provider (#259). The loading state goes on the
+        // row's Actions button: the old code looked for a '.btn-detect-credits' button that no
+        // row renders, so this action silently did nothing.
+        function detectCreditsForEpisode(ep, btn) {
+            if (!btn) {
+                console.error('detectCreditsForEpisode: no Actions button to attach loading state to');
+            }
+            var run = helpers.bulkDetectCredits([{ ItemId: ep.ItemId, ItemName: ep.ItemName, ItemType: 'Episode' }]);
+            return btn ? helpers.withButtonLoading(btn, '...', run) : run;
         }
 
         // ── Helpers ──
@@ -1399,9 +1395,12 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             var searchEl = view.querySelector('#episodeSearchBox');
             if (searchEl) searchEl.value = '';
 
-            // Check for EmbyCredits plugin and show/hide detect button
-            helpers.checkCreditsDetector().then(function (available) {
+            // Season/series detect buttons drive EmbyCredits' bulk endpoints; single-episode detect
+            // follows the selected provider (#259).
+            helpers.getCreditsProvider().then(function (provider) {
+                var available = provider.name === 'embycredits' && provider.available;
                 creditsDetectorAvailable = available;
+                creditsItemDetect = provider.available;
                 var btnDetect = view.querySelector('#btnDetectCreditsSeries');
                 if (btnDetect) {
                     btnDetect.style.display = available ? '' : 'none';
