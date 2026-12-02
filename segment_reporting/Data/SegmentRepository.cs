@@ -111,7 +111,8 @@ namespace segment_reporting.Data
                 "IntroEndTicks BIGINT, " +
                 "CreditsStartTicks BIGINT, " +
                 "HasIntro INT, " +
-                "HasCredits INT)");
+                "HasCredits INT, " +
+                "CreditsEndTicks BIGINT)");
 
             _connection.Execute(
                 "CREATE TABLE IF NOT EXISTS SyncStatus (" +
@@ -133,6 +134,7 @@ namespace segment_reporting.Data
                 "CreatedDate DATETIME DEFAULT CURRENT_TIMESTAMP)");
 
             CheckMigration();
+            ResolveColumnOrdinals();
 
             _connection.Execute("CREATE INDEX IF NOT EXISTS idx_segments_library ON MediaSegments(LibraryId)");
             _connection.Execute("CREATE INDEX IF NOT EXISTS idx_segments_series ON MediaSegments(SeriesId)");
@@ -141,6 +143,27 @@ namespace segment_reporting.Data
             _connection.Execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_segments_itemid ON MediaSegments(ItemId)");
 
             _logger.Info("SegmentRepository: Database initialized");
+        }
+
+        // Position of CreditsEndTicks in SELECT * (#260). It is appended by migration after
+        // LastSyncDate, which is only nulled (not dropped) on SQLite builds without DROP COLUMN,
+        // so the ordinal differs between databases and is resolved from PRAGMA table_info.
+        private int _creditsEndOrdinal = -1;
+
+        private void ResolveColumnOrdinals()
+        {
+            _creditsEndOrdinal = -1;
+            using (var statement = _connection.PrepareStatement("PRAGMA table_info('MediaSegments')"))
+            {
+                while (statement.MoveNext())
+                {
+                    var row = statement.Current;
+                    if (string.Equals(row.GetString(1), "CreditsEndTicks", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _creditsEndOrdinal = row.GetInt(0);
+                    }
+                }
+            }
         }
 
         private void CheckMigration()
@@ -173,7 +196,8 @@ namespace segment_reporting.Data
                 { "IntroEndTicks", "BIGINT" },
                 { "CreditsStartTicks", "BIGINT" },
                 { "HasIntro", "INT DEFAULT 0" },
-                { "HasCredits", "INT DEFAULT 0" }
+                { "HasCredits", "INT DEFAULT 0" },
+                { "CreditsEndTicks", "BIGINT" }
             };
 
             foreach (var col in requiredColumns)
@@ -337,7 +361,8 @@ namespace segment_reporting.Data
                 IntroEndTicks = ReadNullableLong(row, 13),
                 CreditsStartTicks = ReadNullableLong(row, 14),
                 HasIntro = ReadInt(row, 15),
-                HasCredits = ReadInt(row, 16)
+                HasCredits = ReadInt(row, 16),
+                CreditsEndTicks = _creditsEndOrdinal >= 0 ? ReadNullableLong(row, _creditsEndOrdinal) : null
             };
         }
 
@@ -401,12 +426,12 @@ namespace segment_reporting.Data
                 "(ItemId, ItemName, ItemType, SeriesName, SeriesId, " +
                 "SeasonName, SeasonId, SeasonNumber, EpisodeNumber, " +
                 "LibraryName, LibraryId, IntroStartTicks, IntroEndTicks, " +
-                "CreditsStartTicks, HasIntro, HasCredits) " +
+                "CreditsStartTicks, HasIntro, HasCredits, CreditsEndTicks) " +
                 "VALUES " +
                 "(@ItemId, @ItemName, @ItemType, @SeriesName, @SeriesId, " +
                 "@SeasonName, @SeasonId, @SeasonNumber, @EpisodeNumber, " +
                 "@LibraryName, @LibraryId, @IntroStartTicks, @IntroEndTicks, " +
-                "@CreditsStartTicks, @HasIntro, @HasCredits) " +
+                "@CreditsStartTicks, @HasIntro, @HasCredits, @CreditsEndTicks) " +
                 "ON CONFLICT(ItemId) DO UPDATE SET " +
                 "ItemName = excluded.ItemName, ItemType = excluded.ItemType, " +
                 "SeriesName = excluded.SeriesName, SeriesId = excluded.SeriesId, " +
@@ -415,7 +440,8 @@ namespace segment_reporting.Data
                 "LibraryName = excluded.LibraryName, LibraryId = excluded.LibraryId, " +
                 "IntroStartTicks = excluded.IntroStartTicks, IntroEndTicks = excluded.IntroEndTicks, " +
                 "CreditsStartTicks = excluded.CreditsStartTicks, " +
-                "HasIntro = excluded.HasIntro, HasCredits = excluded.HasCredits"))
+                "HasIntro = excluded.HasIntro, HasCredits = excluded.HasCredits, " +
+                "CreditsEndTicks = excluded.CreditsEndTicks"))
             {
                 BindSegmentParams(stmt, segment);
                 stmt.MoveNext();
@@ -424,7 +450,7 @@ namespace segment_reporting.Data
 
         public void UpdateSegmentTicks(string itemId, string markerType, long ticks)
         {
-            if (!MarkerTypes.Valid.Contains(markerType))
+            if (!MarkerTypes.IsValid(markerType, EmbyMarkerSupport.IsCreditsEndSupported))
             {
                 _logger.Warn("SegmentRepository: Unknown marker type {0}", markerType);
                 return;
@@ -441,7 +467,7 @@ namespace segment_reporting.Data
                 {
                     sql += ", HasIntro = 1";
                 }
-                else
+                else if (!MarkerTypes.IsCreditsEnd(markerType))
                 {
                     sql += ", HasCredits = 1";
                 }
@@ -475,6 +501,7 @@ namespace segment_reporting.Data
             TryBindNullableLong(stmt, "@CreditsStartTicks", segment.CreditsStartTicks);
             TryBind(stmt, "@HasIntro", segment.HasIntro);
             TryBind(stmt, "@HasCredits", segment.HasCredits);
+            TryBindNullableLong(stmt, "@CreditsEndTicks", segment.CreditsEndTicks);
         }
 
         #endregion
@@ -789,7 +816,7 @@ namespace segment_reporting.Data
 
         public void DeleteSegment(string itemId, string markerType)
         {
-            if (!MarkerTypes.Valid.Contains(markerType))
+            if (!MarkerTypes.IsValid(markerType, EmbyMarkerSupport.IsCreditsEndSupported))
             {
                 _logger.Warn("SegmentRepository: Unknown marker type {0}", markerType);
                 return;
@@ -809,7 +836,7 @@ namespace segment_reporting.Data
                         : MarkerTypes.GetColumnName(MarkerTypes.IntroStart);
                     sql += ", HasIntro = CASE WHEN " + otherColumn + " IS NOT NULL THEN 1 ELSE 0 END";
                 }
-                else
+                else if (!MarkerTypes.IsCreditsEnd(markerType))
                 {
                     sql += ", HasCredits = 0";
                 }

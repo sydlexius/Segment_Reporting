@@ -26,6 +26,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var activeEditor = null;
         var selectedRows = {};
         var creditsDetectorAvailable = false;
+        var creditsEndSupported = false;
         var listenersAttached = false;
 
         // ===== COLUMN AUTO-DETECTION =====
@@ -64,6 +65,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             { name: 'IntroStartTicks', label: 'Intro Start', type: 'ticks' },
             { name: 'IntroEndTicks', label: 'Intro End', type: 'ticks' },
             { name: 'CreditsStartTicks', label: 'Credits Start', type: 'ticks' },
+            // Emby 4.11+ only (#260); null on older servers, so it is offered for filtering but not
+            // selected by default. Read-only: not in TICK_COLUMNS, so never inline-editable.
+            { name: 'CreditsEndTicks', label: 'Credits End', type: 'ticks', notDefault: true },
             { name: 'HasIntro', label: 'Has Intro', type: 'boolean' },
             { name: 'HasCredits', label: 'Has Credits', type: 'boolean' },
             { name: 'ItemId', label: 'Item ID', type: 'text' },
@@ -71,6 +75,10 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             { name: 'SeasonId', label: 'Season ID', type: 'text' },
             { name: 'LibraryId', label: 'Library ID', type: 'text' }
         ];
+
+        function defaultSelectedColumns() {
+            return BUILDER_FIELDS.filter(function (f) { return !f.notDefault; }).map(function (f) { return f.name; });
+        }
 
         var BUILDER_OPS = {
             text: [
@@ -138,7 +146,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var _nextId = 1;
         var builderState = {
             columnOrder: BUILDER_FIELDS.map(function (f) { return f.name; }),
-            selectedColumns: BUILDER_FIELDS.map(function (f) { return f.name; }),
+            selectedColumns: defaultSelectedColumns(),
             rootConnector: 'AND',
             items: [],
             orderByField: '',
@@ -779,11 +787,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                         });
                         builderState.columnOrder = validCols.concat(remaining);
                     } else {
-                        builderState.selectedColumns = BUILDER_FIELDS.map(function (f) { return f.name; });
+                        builderState.selectedColumns = defaultSelectedColumns();
                         builderState.columnOrder = BUILDER_FIELDS.map(function (f) { return f.name; });
                     }
                 } else {
-                    builderState.selectedColumns = BUILDER_FIELDS.map(function (f) { return f.name; });
+                    builderState.selectedColumns = defaultSelectedColumns();
                     builderState.columnOrder = BUILDER_FIELDS.map(function (f) { return f.name; });
                 }
 
@@ -1862,6 +1870,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 markers.push('IntroEnd');
             }
             if (groupType === 'credits' || groupType === 'both') {
+                // CreditsEnd (Emby 4.11+) first: the server refuses to remove a CreditsStart that
+                // would leave a CreditsEnd behind (#260). Always sent: the row may be stale (a
+                // CreditsEnd detected after the query ran), and deleting an absent marker is a
+                // no-op the server does not even write to Emby.
+                if (creditsEndSupported) markers.push('CreditsEnd');
                 markers.push('CreditsStart');
             }
 
@@ -1878,7 +1891,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             var promise = Promise.resolve();
             markers.forEach(function (markerType) {
                 promise = promise.then(function () {
-                    return helpers.apiCall('delete_segment', 'POST', JSON.stringify({
+                    return helpers.apiWrite('delete_segment', JSON.stringify({
                         ItemId: rowData['ItemId'],
                         MarkerType: markerType
                     }));
@@ -1893,7 +1906,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             .catch(function (error) {
                 helpers.hideLoading();
                 console.error('Failed to delete segments:', error);
-                helpers.showError('Failed to delete segment(s).');
+                helpers.showError('Failed to delete segment(s)' + (error && error.message ? ': ' + error.message : '.'));
             });
         }
 
@@ -2509,6 +2522,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             helpers.checkCreditsDetector().then(function (available) {
                 creditsDetectorAvailable = available;
             });
+            helpers.getCapabilities().then(function (caps) {
+                creditsEndSupported = caps.creditsEnd;
+            });
 
             if (!listenersAttached) {
                 listenersAttached = true;
@@ -2659,7 +2675,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             selectedRows = {};
             builderState.items = [];
             builderState.columnOrder = BUILDER_FIELDS.map(function (f) { return f.name; });
-            builderState.selectedColumns = BUILDER_FIELDS.map(function (f) { return f.name; });
+            builderState.selectedColumns = defaultSelectedColumns();
             _draggedCol = null;
             _draggedPill = null;
             _wasDragging = false;

@@ -234,7 +234,7 @@ namespace segment_reporting.Api
     }
 
     // http(s)://<host>:<port>/emby/segment_reporting/plugin_info
-    [Route("/segment_reporting/plugin_info", "GET", Summary = "Get plugin name, version, and description")]
+    [Route("/segment_reporting/plugin_info", "GET", Summary = "Get plugin name, version, description, and server capabilities")]
     [Authenticated(Roles = "admin")]
     public class GetPluginInfo : IReturn<object>
     {
@@ -381,8 +381,12 @@ namespace segment_reporting.Api
         {
             foreach (var t in types)
             {
-                if (!MarkerTypes.Valid.Contains(t))
+                if (!MarkerTypes.IsValid(t, EmbyMarkerSupport.IsCreditsEndSupported))
                 {
+                    if (MarkerTypes.IsCreditsEnd(t))
+                    {
+                        return new { error = "CreditsEnd markers need Emby Server 4.11 or newer" };
+                    }
                     return new { error = "Invalid markerType: " + t };
                 }
             }
@@ -696,11 +700,36 @@ namespace segment_reporting.Api
             }
 
             SegmentRepository repo = GetRepository();
+            bool creditsEndSupported = EmbyMarkerSupport.IsCreditsEndSupported;
 
-            return ExecuteBulkOperation(request.ItemIds, request.MarkerTypes,
+            // Deleting an item's credits deletes the whole credits span (#260 review): on 4.11+,
+            // removing CreditsStart first removes the item's CreditsEnd, because the single-marker
+            // rule refuses to leave a CreditsEnd behind. That runs INSIDE the CreditsStart action so
+            // succeeded/failed still count one per REQUESTED type (UI totals unchanged), and a
+            // CreditsEnd failure is reported against the CreditsStart it blocked. Order, including an
+            // explicitly requested CreditsEnd, comes from MarkerOrder.BulkDeleteOrder, which also
+            // canonicalizes case: the writer switches on the exact constants, so a lower-case type
+            // must never reach the cascade and then fail after CreditsEnd is already gone.
+            var requested = SplitAndTrim(request.MarkerTypes);
+
+            // Validate the request AS SENT, before reordering, so the first bad type is the one named.
+            var validationError = ValidateMarkerTypes(requested);
+            if (validationError != null)
+            {
+                return validationError;
+            }
+            bool cascade = MarkerOrder.CascadesCreditsEnd(requested, creditsEndSupported);
+            string requestedInOrder = string.Join(",", MarkerOrder.BulkDeleteOrder(requested));
+
+            return ExecuteBulkOperation(request.ItemIds, requestedInOrder,
                 (itemId, markerType) =>
                 {
                     long internalId = long.Parse(itemId);
+                    if (cascade && markerType == MarkerTypes.CreditsStart)
+                    {
+                        WriteSegmentToEmby(internalId, MarkerTypes.CreditsEnd, null);
+                        repo.DeleteSegment(itemId, MarkerTypes.CreditsEnd);
+                    }
                     WriteSegmentToEmby(internalId, markerType, null);
                     repo.DeleteSegment(itemId, markerType);
                     return true;
@@ -872,25 +901,32 @@ namespace segment_reporting.Api
             }
         }
 
-        // Enforces IntroStart <= IntroEnd <= CreditsStart, but only for a pair whose
-        // markers this request actually touches (so a pre-existing inversion does not
-        // block an unrelated edit).
+        // Enforces IntroStart <= IntroEnd <= CreditsStart <= CreditsEnd (MarkerOrder), but only
+        // for a pair whose markers this request actually touches (so a pre-existing inversion
+        // does not block an unrelated edit). Bulk set never writes CreditsEnd itself, but moving
+        // CreditsStart is checked against the item's existing CreditsEnd (#260).
         private static void ValidateMarkerOrder(List<ChapterInfo> chapterList, BulkSetItem item)
         {
-            long? introStart = FindMarkerTicks(chapterList, MarkerType.IntroStart);
-            long? introEnd = FindMarkerTicks(chapterList, MarkerType.IntroEnd);
-            long? creditsStart = FindMarkerTicks(chapterList, MarkerType.CreditsStart);
+            string error = MarkerOrder.Validate(
+                FindMarkerTicks(chapterList, MarkerType.IntroStart),
+                FindMarkerTicks(chapterList, MarkerType.IntroEnd),
+                FindMarkerTicks(chapterList, MarkerType.CreditsStart),
+                FindCreditsEndTicks(chapterList),
+                item.IntroStartTicks.HasValue,
+                item.IntroEndTicks.HasValue,
+                item.CreditsStartTicks.HasValue,
+                false);
+            if (error != null)
+            {
+                throw new ArgumentException(error);
+            }
+        }
 
-            if ((item.IntroStartTicks.HasValue || item.IntroEndTicks.HasValue)
-                && introStart.HasValue && introEnd.HasValue && introEnd.Value < introStart.Value)
-            {
-                throw new ArgumentException("IntroEnd must be greater than or equal to IntroStart");
-            }
-            if ((item.IntroEndTicks.HasValue || item.CreditsStartTicks.HasValue)
-                && introEnd.HasValue && creditsStart.HasValue && creditsStart.Value < introEnd.Value)
-            {
-                throw new ArgumentException("CreditsStart must be greater than or equal to IntroEnd");
-            }
+        private static long? FindCreditsEndTicks(List<ChapterInfo> chapterList)
+        {
+            return EmbyMarkerSupport.IsCreditsEndSupported
+                ? FindMarkerTicks(chapterList, EmbyMarkerSupport.CreditsEndMarkerType)
+                : null;
         }
 
         private static long? FindMarkerTicks(List<ChapterInfo> chapterList, MarkerType markerType)
@@ -1099,7 +1135,12 @@ namespace segment_reporting.Api
             {
                 name = plugin.Name,
                 version = version.ToString(),
-                description = plugin.Description
+                description = plugin.Description,
+                capabilities = new
+                {
+                    // Emby 4.11+ CreditsEnd markers are cached, returned, and deletable (#260).
+                    creditsEnd = EmbyMarkerSupport.IsCreditsEndSupported
+                }
             };
         }
 
@@ -1197,6 +1238,9 @@ namespace segment_reporting.Api
                 case MarkerTypes.CreditsStart:
                     embyMarkerType = MarkerType.CreditsStart;
                     break;
+                case MarkerTypes.CreditsEnd when EmbyMarkerSupport.IsCreditsEndSupported:
+                    embyMarkerType = EmbyMarkerSupport.CreditsEndMarkerType;
+                    break;
                 default:
                     throw new ArgumentException("Invalid marker type: " + markerType);
             }
@@ -1220,10 +1264,27 @@ namespace segment_reporting.Api
             }
             else
             {
-                if (existing >= 0)
+                if (existing < 0)
                 {
-                    chapterList.RemoveAt(existing);
+                    // Nothing to delete: no write to Emby (a bulk credits delete probes CreditsEnd on
+                    // every item, so an unconditional save would double the writes). Leaving the
+                    // list untouched cannot create an ordering violation.
+                    return;
                 }
+                chapterList.RemoveAt(existing);
+            }
+
+            // Checked on the post-edit list, so a delete of CreditsStart that would orphan a
+            // CreditsEnd, or a move past it, is refused before anything reaches Emby (#260).
+            bool touchesCredits = embyMarkerType == MarkerType.CreditsStart
+                || (EmbyMarkerSupport.IsCreditsEndSupported && embyMarkerType == EmbyMarkerSupport.CreditsEndMarkerType);
+            string orderError = MarkerOrder.ValidateCreditsEnd(
+                FindMarkerTicks(chapterList, MarkerType.CreditsStart),
+                FindCreditsEndTicks(chapterList),
+                touchesCredits);
+            if (orderError != null)
+            {
+                throw new ArgumentException(orderError);
             }
 
             _itemRepository.SaveChapters(item.InternalId, chapterList);
@@ -1239,6 +1300,8 @@ namespace segment_reporting.Api
                     return segment.IntroEndTicks;
                 case MarkerTypes.CreditsStart:
                     return segment.CreditsStartTicks;
+                case MarkerTypes.CreditsEnd:
+                    return segment.CreditsEndTicks;
                 default:
                     return null;
             }

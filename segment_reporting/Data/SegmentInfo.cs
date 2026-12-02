@@ -20,6 +20,10 @@ namespace segment_reporting.Data
         public long? IntroStartTicks { get; set; }
         public long? IntroEndTicks { get; set; }
         public long? CreditsStartTicks { get; set; }
+
+        // Emby 4.11+ only (#260); always null on older servers. Not part of HasCredits, which
+        // means "has CreditsStart" for coverage.
+        public long? CreditsEndTicks { get; set; }
         public int HasIntro { get; set; }
         public int HasCredits { get; set; }
     }

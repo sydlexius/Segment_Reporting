@@ -31,6 +31,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var selectedItems = {};  // seasonId -> { itemId: true } for multi-select
         var listenersAttached = false;
         var creditsDetectorAvailable = false;
+        // Emby 4.11+ CreditsEnd column (#260); read-only, shown only when the server supports it.
+        var creditsEndSupported = false;
         var currentFilter = 'all';
         var currentSearch = '';
         var searchDebounceTimer = null;
@@ -392,6 +394,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     '<th style="' + thStyle + ' text-align: center;">IntroStart</th>' +
                     '<th style="' + thStyle + ' text-align: center;">IntroEnd</th>' +
                     '<th style="' + thStyle + ' text-align: center;">CreditsStart</th>' +
+                    (creditsEndSupported ? '<th style="' + thStyle + ' text-align: center;">CreditsEnd</th>' : '') +
                     '<th style="' + thStyle + ' text-align: center;">Actions</th>' +
                 '</tr>';
 
@@ -437,6 +440,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 '<td class="tick-cell" data-marker="IntroStart" style="' + centerStyle + '">' + helpers.renderTimestamp(ep.IntroStartTicks, ep.ItemId) + '</td>' +
                 '<td class="tick-cell" data-marker="IntroEnd" style="' + centerStyle + '">' + helpers.renderTimestamp(ep.IntroEndTicks, ep.ItemId) + '</td>' +
                 '<td class="tick-cell" data-marker="CreditsStart" style="' + centerStyle + '">' + helpers.renderTimestamp(ep.CreditsStartTicks, ep.ItemId) + '</td>' +
+                (creditsEndSupported
+                    ? '<td class="credits-end-cell" style="' + centerStyle + '">' + helpers.renderTimestamp(ep.CreditsEndTicks, ep.ItemId) + '</td>'
+                    : '') +
                 '<td style="' + centerStyle + '">' + buildActionButtons(ep) + '</td>';
 
             // Row checkbox handler
@@ -534,6 +540,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                         ep.IntroStartTicks = data.IntroStartTicks;
                         ep.IntroEndTicks = data.IntroEndTicks;
                         ep.CreditsStartTicks = data.CreditsStartTicks;
+                        ep.CreditsEndTicks = data.CreditsEndTicks;
                         ep.HasIntro = data.HasIntro;
                         ep.HasCredits = data.HasCredits;
                     }
@@ -722,6 +729,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 if (ep.IntroEndTicks > 0) markers.push('IntroEnd');
             }
             if (groupType === 'credits' || groupType === 'both') {
+                // CreditsEnd (Emby 4.11+) goes first: the server refuses to remove a
+                // CreditsStart that would leave a CreditsEnd behind (#260).
+                if (ep.CreditsEndTicks > 0) markers.push('CreditsEnd');
                 if (ep.CreditsStartTicks > 0) markers.push('CreditsStart');
             }
 
@@ -737,7 +747,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             var promise = Promise.resolve();
             markers.forEach(function (markerType) {
                 promise = promise.then(function () {
-                    return helpers.apiCall('delete_segment', 'POST', JSON.stringify({
+                    return helpers.apiWrite('delete_segment', JSON.stringify({
                         ItemId: ep.ItemId,
                         MarkerType: markerType
                     }));
@@ -752,7 +762,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             .catch(function (error) {
                 helpers.hideLoading();
                 console.error('Failed to delete segments:', error);
-                helpers.showError('Failed to delete segment(s).');
+                helpers.showError('Failed to delete segment(s)' + (error && error.message ? ': ' + error.message : '.'));
             });
         }
 
@@ -1398,7 +1408,13 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 }
             });
 
-            helpers.loadPreferences().then(function () {
+            // Capabilities first so the episode tables know whether to render CreditsEnd (#260).
+            Promise.all([
+                helpers.loadPreferences(),
+                helpers.getCapabilities().then(function (caps) {
+                    creditsEndSupported = caps.creditsEnd;
+                })
+            ]).then(function () {
                 loadSeasons();
             });
         });

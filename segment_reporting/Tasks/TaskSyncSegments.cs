@@ -144,6 +144,9 @@ namespace segment_reporting.Tasks
             long? introStart = null;
             long? introEnd = null;
             long? creditsStart = null;
+            long? creditsEnd = null;
+            bool creditsEndSupported = EmbyMarkerSupport.IsCreditsEndSupported;
+            var creditsEndMarker = EmbyMarkerSupport.CreditsEndMarkerType;
 
             try
             {
@@ -163,6 +166,14 @@ namespace segment_reporting.Tasks
                             case MarkerType.CreditsStart:
                                 creditsStart = chapter.StartPositionTicks;
                                 break;
+                            default:
+                                // CreditsEnd is (MarkerType)4 on Emby 4.11+; compared by value
+                                // because the compile-time SDK has no member for it (#260).
+                                if (creditsEndSupported && chapter.MarkerType == creditsEndMarker)
+                                {
+                                    creditsEnd = chapter.StartPositionTicks;
+                                }
+                                break;
                         }
                     }
                 }
@@ -180,6 +191,7 @@ namespace segment_reporting.Tasks
                 IntroStartTicks = introStart,
                 IntroEndTicks = introEnd,
                 CreditsStartTicks = creditsStart,
+                CreditsEndTicks = creditsEnd,
                 HasIntro = (introStart.HasValue || introEnd.HasValue) ? 1 : 0,
                 HasCredits = creditsStart.HasValue ? 1 : 0
             };
