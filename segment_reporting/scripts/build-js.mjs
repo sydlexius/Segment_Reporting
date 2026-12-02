@@ -22,10 +22,11 @@ const projectDir = path.resolve(__dirname, '..');
 const pagesDir = path.join(projectDir, 'Pages');
 const backupDir = path.join(projectDir, 'obj', 'js-backup');
 
-// Written by minify, removed by restore: sha256 of every file minify left in Pages/.
-// While Pages/ still matches it, Pages/ holds minify OUTPUT and the backup holds the real
-// sources, so a second minify must not back up again. That happens when CI minifies before
-// a Release build that minifies again, and after a failed build skipped its restore (#261).
+// Ledger written by minify (one entry per file, as each is written), removed by restore:
+// sha256 of the OUTPUT minify left in Pages/ for that file. A file still matching its entry
+// is our output, so its backup holds the source; a file that does not match is a source.
+// A second minify before a restore (CI minifies before a Release build that minifies again;
+// a failed build skips its restore, #261) must never back up its own output.
 const markerPath = path.join(backupDir, '.minified.json');
 
 /** JS files to minify (excludes chart.min.js which is rebuilt from source). */
@@ -184,22 +185,54 @@ function sha256(filePath) {
     return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-/** True when every file in Pages/ is still exactly what the last minify wrote. */
-function pagesStillMinified() {
-    if (!fs.existsSync(markerPath)) return false;
-    let recorded;
+/** The ledger: { file: sha256 of the output minify wrote for it }. Unreadable = empty. */
+function readLedger() {
+    if (!fs.existsSync(markerPath)) return {};
     try {
-        recorded = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+        return JSON.parse(fs.readFileSync(markerPath, 'utf8')) || {};
     } catch (e) {
         console.error('  Ignoring unreadable ' + markerPath + ': ' + e.message);
-        return false;
+        return {};
     }
-    const files = [...CUSTOM_JS_FILES, ...HTML_FILES];
-    return files.every((file) => {
+}
+
+/**
+ * Record one file's output as soon as it is written, so an interrupted run still leaves an
+ * accurate ledger for the files it already changed.
+ */
+function recordOutput(ledger, file) {
+    ledger[file] = sha256(path.join(pagesDir, file));
+    fs.writeFileSync(markerPath, JSON.stringify(ledger, null, 2));
+}
+
+/**
+ * Put Pages/ back to sources, one file at a time, before a new minify:
+ * - a file that matches its ledger hash is output this script wrote, so its backup holds the
+ *   source: copy the backup back over it.
+ * - any other file is a source (new, edited, or restored by hand): leave it; it becomes the
+ *   backup below.
+ * Judged per file, so editing one page after a failed build never re-backs-up the others'
+ * minified output, an interrupted run is recovered file by file, and a version bump between
+ * builds is re-stamped from source (#269 review).
+ */
+function returnOutputsToSources() {
+    const ledger = readLedger();
+    let recovered = 0;
+    for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
         const filePath = path.join(pagesDir, file);
-        return recorded[file] && fs.existsSync(filePath) && sha256(filePath) === recorded[file]
-            && fs.existsSync(path.join(backupDir, file));
-    });
+        const backupPath = path.join(backupDir, file);
+        if (ledger[file] && fs.existsSync(filePath) && sha256(filePath) === ledger[file]) {
+            if (!fs.existsSync(backupPath)) {
+                throw new Error(file + ' is minify output but its backup is missing; restore Pages/ from git.');
+            }
+            fs.copyFileSync(backupPath, filePath);
+            recovered++;
+        }
+    }
+    fs.rmSync(markerPath, { force: true });
+    if (recovered > 0) {
+        console.log('  Recovered ' + recovered + ' file(s) left minified by an earlier run.');
+    }
 }
 
 /**
@@ -209,37 +242,35 @@ function pagesStillMinified() {
 async function minifyJS() {
     fs.mkdirSync(backupDir, { recursive: true });
 
-    if (pagesStillMinified()) {
-        // Backing up now would overwrite the real sources with minified output.
-        console.log('  Pages/ is already minified (backup holds the sources); skipping.');
-        return;
-    }
+    // Pages/ must hold sources before anything is backed up (see returnOutputsToSources).
+    returnOutputsToSources();
 
     // Strip any stale version tags left by a previous failed build before backing up,
     // so backups always contain clean, unversioned source files.
     stripCacheBust();
 
-    // Back up JS files
-    for (const file of CUSTOM_JS_FILES) {
+    // Back up JS and HTML files (all sources now)
+    for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
         const filePath = path.join(pagesDir, file);
         fs.writeFileSync(path.join(backupDir, file), fs.readFileSync(filePath, 'utf8'));
     }
 
-    // Back up HTML files
-    for (const file of HTML_FILES) {
-        const filePath = path.join(pagesDir, file);
-        fs.writeFileSync(path.join(backupDir, file), fs.readFileSync(filePath, 'utf8'));
-    }
-
-    // Patch cache-busting version tags into JS and HTML files
+    // Patch cache-busting version tags into JS and HTML files, recording each as output
     const version = readAssemblyVersion();
     const tag = cacheTag(version);
     console.log('  Cache tag: ' + tag + ' (from AssemblyVersion ' + version + ')');
     patchCacheBust(tag, version);
+    const ledger = {};
+    for (const file of HTML_FILES) recordOutput(ledger, file);
 
     // Minify JS files (now containing versioned resource URLs)
+    let crashCount = 0;
     for (const file of CUSTOM_JS_FILES) {
         const filePath = path.join(pagesDir, file);
+        // Patched-but-unminified is output too, so record it before the transform. (A crash in
+        // this window is also undone by stripCacheBust, since patching only adds tags; this
+        // record keeps the ledger exact rather than relying on that.)
+        recordOutput(ledger, file);
         const patched = fs.readFileSync(filePath, 'utf8');
 
         const result = await esbuild.transform(patched, {
@@ -247,7 +278,15 @@ async function minifyJS() {
             target: 'es2015',
         });
 
+        // Test hook (tests/js/build-js-restore.test.mjs): crash with this file patched but not
+        // yet minified, once BUILD_JS_CRASH_AT files have reached this point.
+        if (process.env.BUILD_JS_CRASH_AT && ++crashCount >= Number(process.env.BUILD_JS_CRASH_AT)) {
+            console.error('  BUILD_JS_CRASH_AT: exiting mid-minify');
+            process.exit(3);
+        }
+
         fs.writeFileSync(filePath, result.code);
+        recordOutput(ledger, file);
 
         const origKB = (Buffer.byteLength(
             fs.readFileSync(path.join(backupDir, file), 'utf8'), 'utf8'
@@ -255,12 +294,6 @@ async function minifyJS() {
         const minKB = (Buffer.byteLength(result.code, 'utf8') / 1024).toFixed(1);
         console.log('  ' + file + ': ' + origKB + ' KB -> ' + minKB + ' KB');
     }
-
-    const marker = {};
-    for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
-        marker[file] = sha256(path.join(pagesDir, file));
-    }
-    fs.writeFileSync(markerPath, JSON.stringify(marker, null, 2));
 }
 
 /** Restore original JS and HTML files from backup (called after build completes). */

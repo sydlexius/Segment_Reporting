@@ -48,7 +48,7 @@ test('minify twice (CI step + Release build) then restore gives back the sources
   const dir = scratch();
   const before = snapshot(dir);
   run(dir, 'minify');
-  assert.match(run(dir, 'minify'), /already minified/);
+  assert.match(run(dir, 'minify'), /Recovered 13 file/);
   run(dir, 'restore');
   assert.deepEqual(snapshot(dir), before);
   assert.match(snapshot(dir)[HELPERS], /SEGMENT_REPORTING_PLUGIN_VERSION = '__PLUGIN_VERSION__'/);
@@ -83,11 +83,61 @@ test('sources edited after a skipped restore are backed up fresh, not shadowed b
   assert.match(snapshot(dir)[HELPERS], /\/\/ edited/);
 });
 
-test('restore clears the marker, so the next build backs up the current sources', () => {
+test('restore clears the ledger, so the next build treats Pages/ as sources', () => {
   const dir = scratch();
   run(dir, 'minify');
   run(dir, 'restore');
   assert.equal(fs.existsSync(path.join(dir, 'obj', 'js-backup', '.minified.json')), false);
-  // A later minify must back up fresh (not skip), even though the backup folder exists.
-  assert.doesNotMatch(run(dir, 'minify'), /already minified/);
+  assert.doesNotMatch(run(dir, 'minify'), /Recovered/);
+});
+
+// #269 review: a version bump between builds must re-stamp from source, not keep the old tag.
+test('a version bump between two minifies stamps the NEW version', () => {
+  const dir = scratch();
+  const before = snapshot(dir);
+  run(dir, 'minify'); // build at the current version fails, no restore
+  const info = path.join(dir, 'Properties', 'AssemblyInfo.cs');
+  fs.writeFileSync(info, fs.readFileSync(info, 'utf8').replace(/^\[assembly: AssemblyVersion\("[^"]+"\)/m, '[assembly: AssemblyVersion("9.8.7.6")'));
+  run(dir, 'minify');
+  const pages = snapshot(dir);
+  assert.match(pages[HELPERS], /9\.8\.7\.6/);
+  for (const [f, text] of Object.entries(pages)) {
+    if (!f.endsWith('.html')) continue;
+    const tags = text.match(/\.v\d+_\d+_\d+_\d+\.js/g) || [];
+    assert.ok(tags.length > 0, f + ' has no cache tag');
+    assert.deepEqual([...new Set(tags)], ['.v9_8_7_6.js'], f + ' kept an old cache tag');
+  }
+  run(dir, 'restore');
+  assert.deepEqual(snapshot(dir), before);
+});
+
+// #269 review: one page edited after a failed build must not cost the OTHER pages their sources.
+test('one page restored and edited after a failed build: every page restores to source', () => {
+  const dir = scratch();
+  const before = snapshot(dir);
+  run(dir, 'minify'); // failed build: all pages minified
+  const helpersPath = path.join(dir, 'Pages', HELPERS);
+  fs.writeFileSync(helpersPath, before[HELPERS] + '\n// edited\n'); // only this page is a source again
+  run(dir, 'minify');
+  run(dir, 'restore');
+  const after = snapshot(dir);
+  for (const f of Object.keys(before)) {
+    if (f === HELPERS) assert.match(after[f], /\/\/ edited/);
+    else assert.equal(after[f], before[f], f + ' lost its source');
+  }
+});
+
+// #269 review: a minify that crashes partway (some files minified, some only patched or
+// untouched) must not let the next minify back up that output.
+test('a minify that crashes partway is recovered by the next one', () => {
+  for (const after of ['1', '4', '7']) {
+    const dir = scratch();
+    const before = snapshot(dir);
+    assert.throws(() => execFileSync(process.execPath, [path.join(dir, 'scripts', 'build-js.mjs'), 'minify'],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, BUILD_JS_CRASH_AT: after }, stdio: 'pipe' }), /status 3|exit code 3|Command failed/);
+    assert.notDeepEqual(snapshot(dir), before, 'the crash must leave some output behind');
+    run(dir, 'minify');
+    run(dir, 'restore');
+    assert.deepEqual(snapshot(dir), before, 'crash at file ' + after);
+  }
 });
