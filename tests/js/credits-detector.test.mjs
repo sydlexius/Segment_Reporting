@@ -15,14 +15,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const HELPERS = path.join(here, '../../segment_reporting/Pages/segment_reporting_helpers.js');
 const SOURCE = readFileSync(HELPERS, 'utf8');
 
-function load(routes) {
+function load(routes, source = SOURCE) {
   const calls = [];
+  const versionChecks = [];
+  const reloads = [];
   const answer = (method, url, body) => {
     const p = url.replace(/^\/emby\//, '').split('?')[0];
     // Page-level plumbing, answered here and kept out of `calls`: the load-time stale-JS check (a
-    // built helpers file runs it) and the preferences read. Saved preferences are empty, so the
-    // default detector (EmbyCredits) applies; a FAILED read now refuses detection (#265).
-    if (method === 'GET' && p === 'segment_reporting/version' && !routes[`GET ${p}`]) return Promise.resolve({ version: null });
+    // built helpers file runs it; recorded in `versionChecks`, #263 review) and the preferences
+    // read. Saved preferences are empty, so the default detector (EmbyCredits) applies; a FAILED
+    // read refuses detection (#265).
+    if (method === 'GET' && p === 'segment_reporting/version' && !routes[`GET ${p}`]) {
+      versionChecks.push(url);
+      return Promise.resolve({ version: null });
+    }
     if (method === 'GET' && p === 'segment_reporting/preferences' && !routes[`GET ${p}`]) return Promise.resolve({});
     calls.push({ method, path: p, url, body: body === undefined ? undefined : JSON.parse(body) });
     const r = routes[`${method} ${p}`];
@@ -49,17 +55,17 @@ function load(routes) {
     window: {},
     sessionStorage: { getItem: () => null, setItem() {} },
     localStorage: { getItem: () => null, setItem() {} },
-    location: { reload() {} },
+    location: { reload() { reloads.push(1); } },
     setTimeout, clearTimeout,
   };
   vm.createContext(sandbox);
-  vm.runInContext(SOURCE, sandbox, { filename: 'segment_reporting_helpers.js' });
+  vm.runInContext(source, sandbox, { filename: 'segment_reporting_helpers.js' });
   // Capture toasts instead of rendering them.
   sandbox.segmentReportingShowSuccess = (m) => messages.success.push(m);
   sandbox.segmentReportingShowError = (m) => messages.error.push(m);
   sandbox.segmentReportingShowLoading = () => {};
   sandbox.segmentReportingHideLoading = () => {};
-  return { h: sandbox.getSegmentReportingHelpers(), calls, messages, sandbox };
+  return { h: sandbox.getSegmentReportingHelpers(), calls, messages, sandbox, versionChecks, reloads };
 }
 
 const PLUGINS = (version) => [
@@ -246,4 +252,59 @@ test('getCreditsDetectorInfo: a /Plugins failure is retried, not pinned for the 
   assert.equal(calls.filter((c) => c.path === 'Plugins').length, 2);
   await h.getCreditsDetectorInfo();
   assert.equal(calls.filter((c) => c.path === 'Plugins').length, 2, 'a real /Plugins answer IS cached');
+});
+
+// #263 review: an id that /Items does not return must not be guessed as an episode.
+test('bulkDetectCredits: an id missing from the Items response fails, and nothing is sent for it', async () => {
+  const { h, calls } = load({
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'GET Items': { Items: [{ Id: '1', Type: 'Episode' }] }, // '2' omitted
+    'POST CreditsDetector/ProcessEpisode': { Success: true },
+  });
+  const r = await h.bulkDetectCredits(['1', '2']);
+  assert.equal(r.succeeded, 1);
+  assert.equal(r.failed, 1);
+  assert.match(r.errors.join('\n'), /2: Emby did not return this item/);
+  const sent = calls.filter((c) => c.path.startsWith('CreditsDetector/'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].url, /[?&]ItemId=1(&|$)/);
+});
+
+test('bulkDetectCredits: an empty Items response sends nothing at all', async () => {
+  const { h, calls } = load({ 'GET Plugins': PLUGINS('2.9.3.4'), 'GET Items': { Items: [] } });
+  const r = await h.bulkDetectCredits(['1', '2']);
+  assert.equal(r.succeeded, 0);
+  assert.equal(r.failed, 2);
+  assert.equal(calls.filter((c) => c.path.startsWith('CreditsDetector/')).length, 0);
+});
+
+// The fixture must work on a BUILT helpers file too (version stamped in, as CI produces).
+// SOURCE may itself be built (minified, already stamped), so stamp only when the placeholder
+// is still there, and accept either quoting style.
+const STAMPED_VERSION = /SEGMENT_REPORTING_PLUGIN_VERSION\s*=\s*["'](?!__)[^"']+["']/;
+function stamped(source) {
+  return source.replace(/(["'])__PLUGIN_VERSION__\1/, "'1.5.0.1'");
+}
+
+test('the shared fixture answers the load-time version check on a stamped helpers file', async () => {
+  const src = stamped(SOURCE);
+  assert.match(src, STAMPED_VERSION, 'the input must carry a stamped version');
+  const { h, calls, versionChecks, reloads } = load({
+    'GET Plugins': PLUGINS('2.9.3.4'),
+    'GET Items': { Items: [{ Id: '1', Type: 'Episode' }] },
+    'POST CreditsDetector/ProcessEpisode': { Success: true },
+  }, src);
+  const r = await h.bulkDetectCredits(['1']);
+  await new Promise((res) => setTimeout(res, 5));
+  assert.equal(r.succeeded, 1);
+  assert.equal(versionChecks.length, 1, 'a stamped file checks the version once on load');
+  assert.equal(calls.some((c) => c.path === 'segment_reporting/version'), false, 'kept out of calls');
+  assert.equal(reloads.length, 0, 'an up-to-date answer must not reload the page');
+});
+
+test('an unstamped (source) helpers file makes no version check', async () => {
+  if (STAMPED_VERSION.test(SOURCE)) return; // running against a built file: covered above
+  const { versionChecks } = load({});
+  await new Promise((res) => setTimeout(res, 5));
+  assert.equal(versionChecks.length, 0);
 });

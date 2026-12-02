@@ -37,6 +37,16 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var libraryName = null;
         var creditsDetectorAvailable = false; // EmbyCredits selected + installed: series bulk detect
         var creditsDetectorMovies = false;    // selected provider can detect movie credits
+
+        // Re-read the SELECTED provider (#259) and update the menu flags. A failed /Plugins or
+        // preferences read is not cached, so this retries it. Called at page load and whenever a
+        // movie menu opens (#257).
+        function refreshDetectorFlags() {
+            return helpers.getCreditsProvider().then(function (provider) {
+                creditsDetectorAvailable = provider.name === 'embycredits' && provider.available;
+                creditsDetectorMovies = provider.available && provider.supportsMovies;
+            });
+        }
         var loadedSeriesEpisodes = {};  // seriesId -> episode array (lazy-load cache)
 
         // ── Data Loading ──
@@ -580,7 +590,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed for series:', error);
-                        helpers.showError('Credits detection failed for "' + seriesName + '".');
+                        helpers.showError('Credits detection failed for "' + seriesName + '": ' +
+                            ((error && error.message) || 'unknown error'));
                     })
             );
         }
@@ -598,7 +609,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed for series:', error);
-                        helpers.showError('Credits detection failed for "' + seriesName + '".');
+                        helpers.showError('Credits detection failed for "' + seriesName + '": ' +
+                            ((error && error.message) || 'unknown error'));
                     })
             );
         }
@@ -682,7 +694,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             if (btnActions) {
                 btnActions.addEventListener('click', function (e) {
                     e.stopPropagation();
-                    showMovieActionsMenu(row, movie, btnActions);
+                    // Refresh first: instant when the last lookup succeeded (cached), and a retry
+                    // when it failed, so recovered movie support shows without a page reload.
+                    refreshDetectorFlags().then(function () {
+                        showMovieActionsMenu(row, movie, btnActions);
+                    });
                 });
             }
         }
@@ -843,7 +859,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 setMovieCreditsToEnd(row, movie);
             }));
 
-            // Detect Credits (selected provider must support movies: EmbyCredits 2.9.3.3+ or Emby 4.11+)
+            // Detect Credits (selected provider must support movies: EmbyCredits 2.9.3.3+ or Emby 4.11+).
+            // creditsDetectorMovies is refreshed after every provider lookup (refreshDetectorFlags),
+            // so a read that failed at page load and later recovered shows the item.
             if (creditsDetectorMovies) {
                 menu.appendChild(helpers.createMenuDivider(colors));
 
@@ -967,10 +985,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             }
 
             Promise.all([
-                helpers.getCreditsProvider().then(function (provider) {
-                    creditsDetectorAvailable = provider.name === 'embycredits' && provider.available;
-                    creditsDetectorMovies = provider.available && provider.supportsMovies;
-                }),
+                refreshDetectorFlags(),
                 helpers.loadPreferences()
             ]).then(function () {
                 loadLibraryData();

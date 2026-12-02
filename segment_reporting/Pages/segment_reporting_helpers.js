@@ -809,8 +809,10 @@ function segmentReportingResolveItemTypes(items) {
         .then(function (data) {
             var types = {};
             ((data && data.Items) || []).forEach(function (i) { types[String(i.Id)] = i.Type; });
+            // An id /Items did not return stays type null: the caller refuses it rather than
+            // guessing (a guessed Episode would send a movie to ProcessEpisode, #263 review).
             resolved.forEach(function (r) {
-                if (!r.type) r.type = types[r.id] || 'Episode';
+                if (!r.type) r.type = types[r.id] || null;
             });
             return resolved;
         });
@@ -1121,7 +1123,11 @@ function segmentReportingBulkDetectCreditsViaEmbyCredits(items) {
             var resolved = res[0];
             var info = res[1];
             var movies = resolved.filter(function (r) { return r.type === 'Movie'; });
-            var episodes = resolved.filter(function (r) { return r.type !== 'Movie'; });
+            var episodes = resolved.filter(function (r) { return r.type && r.type !== 'Movie'; });
+            resolved.filter(function (r) { return !r.type; }).forEach(function (r) {
+                failed++;
+                errors.push(r.name + ': Emby did not return this item, so its type is unknown; nothing was sent.');
+            });
 
             // Episodes: one ProcessEpisode call each (EmbyCredits queues them).
             var chain = Promise.resolve();
