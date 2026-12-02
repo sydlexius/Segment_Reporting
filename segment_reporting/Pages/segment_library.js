@@ -38,6 +38,16 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var creditsDetectorAvailable = false;
         // Emby 4.11+ CreditsEnd column (#260); read-only, shown only when the server supports it.
         var creditsEndSupported = false;
+        var creditsDetectorMovies = false;
+
+        // Re-read the detector (cached on success; a failed /Plugins read is not cached, so this
+        // retries it) and update the menu flags. Called at page load and whenever a movie menu opens.
+        function refreshDetectorFlags() {
+            return helpers.getCreditsDetectorInfo().then(function (info) {
+                creditsDetectorAvailable = info.available;
+                creditsDetectorMovies = info.supportsMovies;
+            });
+        }
         var loadedSeriesEpisodes = {};  // seriesId -> episode array (lazy-load cache)
 
         // ── Data Loading ──
@@ -582,7 +592,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed for series:', error);
-                        helpers.showError('Credits detection failed for "' + seriesName + '".');
+                        helpers.showError('Credits detection failed for "' + seriesName + '": ' +
+                            ((error && error.message) || 'unknown error'));
                     })
             );
         }
@@ -600,7 +611,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed for series:', error);
-                        helpers.showError('Credits detection failed for "' + seriesName + '".');
+                        helpers.showError('Credits detection failed for "' + seriesName + '": ' +
+                            ((error && error.message) || 'unknown error'));
                     })
             );
         }
@@ -611,13 +623,13 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             var movieName = movie.ItemName || 'this movie';
 
             helpers.withButtonLoading(btn, '...',
-                helpers.creditsDetectorCall('ProcessEpisode', { ItemId: movie.ItemId })
+                helpers.detectMovieCredits([movie.ItemId])
                     .then(function () {
-                        helpers.showSuccess('Credits detection queued for "' + movieName + '". Results will appear after the next sync.');
+                        helpers.showSuccess('Credits detection started for "' + movieName + '". Results will appear after the next sync.');
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed for movie:', error);
-                        helpers.showError('Credits detection failed for "' + movieName + '".');
+                        helpers.showError('Credits detection failed for "' + movieName + '": ' + (error.message || 'unknown error'));
                     })
             );
         }
@@ -687,7 +699,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             if (btnActions) {
                 btnActions.addEventListener('click', function (e) {
                     e.stopPropagation();
-                    showMovieActionsMenu(row, movie, btnActions);
+                    // Refresh first: instant when the last lookup succeeded (cached), and a retry
+                    // when it failed, so recovered movie support shows without a page reload.
+                    refreshDetectorFlags().then(function () {
+                        showMovieActionsMenu(row, movie, btnActions);
+                    });
                 });
             }
         }
@@ -849,8 +865,10 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 setMovieCreditsToEnd(row, movie);
             }));
 
-            // Detect Credits (only when EmbyCredits available)
-            if (creditsDetectorAvailable) {
+            // Detect Credits (only when the installed EmbyCredits supports movies, 2.9.3.3+).
+            // creditsDetectorMovies is refreshed after every detector lookup (refreshDetectorFlags),
+            // so a /Plugins read that failed at page load and later recovered shows the item.
+            if (creditsDetectorMovies) {
                 menu.appendChild(helpers.createMenuDivider(colors));
 
                 menu.appendChild(helpers.createMenuItem('Detect Credits', true, colors, function (e) {
@@ -976,9 +994,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             }
 
             Promise.all([
-                helpers.checkCreditsDetector().then(function (available) {
-                    creditsDetectorAvailable = available;
-                }),
+                refreshDetectorFlags(),
                 helpers.getCapabilities().then(function (caps) {
                     creditsEndSupported = caps.creditsEnd;
                     var th = view.querySelector('#movieTable th.col-credits-end');
