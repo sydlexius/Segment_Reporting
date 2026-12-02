@@ -12,6 +12,7 @@ import { rollup } from 'rollup';
 import resolve from '@rollup/plugin-node-resolve';
 import terserPlugin from '@rollup/plugin-terser';
 import * as esbuild from 'esbuild';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -20,6 +21,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDir = path.resolve(__dirname, '..');
 const pagesDir = path.join(projectDir, 'Pages');
 const backupDir = path.join(projectDir, 'obj', 'js-backup');
+
+// Written by minify, removed by restore: sha256 of every file minify left in Pages/.
+// While Pages/ still matches it, Pages/ holds minify OUTPUT and the backup holds the real
+// sources, so a second minify must not back up again. That happens when CI minifies before
+// a Release build that minifies again, and after a failed build skipped its restore (#261).
+const markerPath = path.join(backupDir, '.minified.json');
 
 /** JS files to minify (excludes chart.min.js which is rebuilt from source). */
 const CUSTOM_JS_FILES = [
@@ -173,12 +180,40 @@ async function buildChart() {
     console.log('  ' + CHART_OUTPUT + ': 195.0 KB -> ' + sizeKB + ' KB');
 }
 
+function sha256(filePath) {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+/** True when every file in Pages/ is still exactly what the last minify wrote. */
+function pagesStillMinified() {
+    if (!fs.existsSync(markerPath)) return false;
+    let recorded;
+    try {
+        recorded = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    } catch (e) {
+        console.error('  Ignoring unreadable ' + markerPath + ': ' + e.message);
+        return false;
+    }
+    const files = [...CUSTOM_JS_FILES, ...HTML_FILES];
+    return files.every((file) => {
+        const filePath = path.join(pagesDir, file);
+        return recorded[file] && fs.existsSync(filePath) && sha256(filePath) === recorded[file]
+            && fs.existsSync(path.join(backupDir, file));
+    });
+}
+
 /**
  * Minify custom JS files and patch all files for cache busting.
  * Originals (JS + HTML) are backed up to obj/js-backup/ for restoration after build.
  */
 async function minifyJS() {
     fs.mkdirSync(backupDir, { recursive: true });
+
+    if (pagesStillMinified()) {
+        // Backing up now would overwrite the real sources with minified output.
+        console.log('  Pages/ is already minified (backup holds the sources); skipping.');
+        return;
+    }
 
     // Strip any stale version tags left by a previous failed build before backing up,
     // so backups always contain clean, unversioned source files.
@@ -220,6 +255,12 @@ async function minifyJS() {
         const minKB = (Buffer.byteLength(result.code, 'utf8') / 1024).toFixed(1);
         console.log('  ' + file + ': ' + origKB + ' KB -> ' + minKB + ' KB');
     }
+
+    const marker = {};
+    for (const file of [...CUSTOM_JS_FILES, ...HTML_FILES]) {
+        marker[file] = sha256(path.join(pagesDir, file));
+    }
+    fs.writeFileSync(markerPath, JSON.stringify(marker, null, 2));
 }
 
 /** Restore original JS and HTML files from backup (called after build completes). */
@@ -237,6 +278,7 @@ function restoreJS() {
             restored++;
         }
     }
+    fs.rmSync(markerPath, { force: true });
     console.log('  Restored ' + restored + ' files from backup.');
 }
 
