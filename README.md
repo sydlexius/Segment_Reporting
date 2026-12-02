@@ -11,14 +11,14 @@ Documentation site: **https://sydlexius.github.io/Segment_Reporting/** (User Gui
 - **Interactive Dashboard** - Overview charts showing segment coverage per library, with breadcrumb drill-down navigation into libraries, series, and episodes
 - **Library Browsing** - Browse series and movies with segment coverage stats, sortable columns, and filtering by segment status (missing intros, missing credits, has intro, has credits, etc.)
 - **Series Detail** - Season/episode grid with per-season intro and credits coverage percentages, expandable accordions, and search
-- **Movie Support** - Movie libraries display a flat table with inline segment timestamps; mixed libraries show both series and movies. Note: there is currently no automated detection mechanism for movie intros or credits, so movie and mixed library support is primarily reporting-only unless you add markers manually
+- **Movie Support** - Movie libraries display a flat table with inline segment timestamps; mixed libraries show both series and movies. Movie credits can be detected with the EmbyCredits plugin (2.9.3.3 or newer); movie intros have no automated detection, so add those markers manually
 
 ### Editing & Bulk Operations
 
 - **Inline Editing** - Edit intro/credits timestamps directly in any table view (library, series, or query results) via a unified Actions dropdown menu
 - **Timing Adjustment** - Nudge intro or credits markers earlier/later in 250 ms steps from a per-row modal; apply the same relative shift to a whole selection in bulk, with a transient Undo for both individual and bulk adjustments
 - **Bulk Operations** - Copy intros, credits, or both across episodes (type-selective), bulk delete intros or credits, and set credits-to-end in bulk
-- **EmbyCredits Integration** - When the [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin is installed, "Detect Credits" buttons appear on the dashboard, library, series, and custom query pages to trigger credits detection directly
+- **EmbyCredits Integration** - When the [EmbyCredits](https://github.com/faush01/EmbyCredits) plugin is installed, "Detect Credits" buttons appear on the dashboard, library, series, and custom query pages to trigger credits detection directly (movies need EmbyCredits 2.9.3.3 or newer)
 
 ### Custom Query
 

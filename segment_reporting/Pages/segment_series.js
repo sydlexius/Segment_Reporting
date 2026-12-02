@@ -1268,7 +1268,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed:', error);
-                        helpers.showError('Credits detection failed. Is EmbyCredits running?');
+                        helpers.showError('Credits detection failed (' + ((error && error.message) || 'no response') + '). Is EmbyCredits running?');
                     })
             );
         }
@@ -1285,7 +1285,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 })
                 .catch(function (error) {
                     console.error('Season credits detection failed:', error);
-                    helpers.showError('Credits detection failed for this season.');
+                    helpers.showError('Credits detection failed for this season: ' + ((error && error.message) || 'unknown error'));
                 })
             );
         }
@@ -1301,7 +1301,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 })
                 .catch(function (error) {
                     console.error('Season credits detection failed:', error);
-                    helpers.showError('Credits detection failed for this season.');
+                    helpers.showError('Credits detection failed for this season: ' + ((error && error.message) || 'unknown error'));
                 })
             );
         }
@@ -1317,7 +1317,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                     })
                     .catch(function (error) {
                         console.error('Credits detection failed:', error);
-                        helpers.showError('Credits detection failed for this episode.');
+                        helpers.showError('Credits detection failed for this episode: ' + ((error && error.message) || 'unknown error'));
                     })
             );
         }
