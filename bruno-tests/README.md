@@ -55,7 +55,7 @@ Tests are organized into folders matching the API categories:
 | Browse | 10 | `library_summary`, `series_list`, `season_list`, `episode_list` |
 | Items | 3 | `item_segments` |
 | Edit | 5 | `update_segment`, `delete_segment` |
-| Bulk | 7 | `bulk_apply`, `bulk_delete`, `bulk_set_credits_end` |
+| Bulk | 8 | `bulk_apply`, `bulk_delete`, `bulk_set_credits_from_end` (+ deprecated `bulk_set_credits_end` alias) |
 | Saved Queries | 4 | `saved_queries` (GET, POST, DELETE) |
 | Preferences | 3 | `preferences` (GET, POST) |
 | Info | 1 | `plugin_info` |

@@ -1,0 +1,41 @@
+meta {
+  name: Bulk Set Credits End - Deprecated Alias
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/emby/segment_reporting/bulk_set_credits_end?ItemIds={{sampleItemId}}&OffsetTicks=300000000
+  body: none
+  auth: none
+}
+
+headers {
+  X-Emby-Token: {{apiKey}}
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("deprecated bulk_set_credits_end alias still works", function() {
+    const b = res.getBody();
+    expect(b).to.have.property("succeeded");
+    expect(b).to.have.property("failed");
+  });
+}
+
+docs {
+  ## Bulk Set Credits End - Deprecated Alias
+
+  `bulk_set_credits_end` was renamed to `bulk_set_credits_from_end` (#258): it sets the
+  CreditsStart marker relative to the end of the item and never touched a CreditsEnd marker.
+  The old route stays as a deprecated alias for one release and logs a warning on use.
+  Removal is tracked in #262.
+
+  **Acceptance Criteria:**
+  - Old route returns the same response shape as the new route
+  - (manual, not asserted here: Bruno cannot read the server log) Server log shows a
+    deprecation warning. The path detection itself is unit-tested in DeprecatedRoutesTests.
+}

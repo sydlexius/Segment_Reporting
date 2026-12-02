@@ -137,11 +137,17 @@ namespace segment_reporting.Api
         public string MarkerTypes { get; set; }
     }
 
-    // http(s)://<host>:<port>/emby/segment_reporting/bulk_set_credits_end
-    [Route("/segment_reporting/bulk_set_credits_end", "POST", Summary = "Sets CreditsStart to runtime minus offset for items")]
+    // http(s)://<host>:<port>/emby/segment_reporting/bulk_set_credits_from_end
+    // Places CreditsStart relative to the END of each item (runtime minus offset). It does not
+    // touch the CreditsEnd marker type; the old route name read that way, hence the rename (#258).
+    // The old route stays as a deprecated alias for one release; removal is tracked in #262.
+    [Route("/segment_reporting/bulk_set_credits_from_end", "POST", Summary = "Sets CreditsStart to runtime minus offset for items")]
+    [Route(BulkSetCreditsFromEnd.DeprecatedRoute, "POST", Summary = "DEPRECATED alias of bulk_set_credits_from_end")]
     [Authenticated(Roles = "admin")]
-    public class BulkSetCreditsEnd : IReturn<object>
+    public class BulkSetCreditsFromEnd : IReturn<object>
     {
+        public const string DeprecatedRoute = DeprecatedRoutes.BulkSetCreditsEnd;
+
         [ApiMember(Name = "ItemIds", Description = "Comma-separated item IDs", IsRequired = true, DataType = "string", ParameterType = "query", Verb = "POST")]
         public string ItemIds { get; set; }
 
@@ -705,10 +711,16 @@ namespace segment_reporting.Api
                 "BulkDelete");
         }
 
-        public object Post(BulkSetCreditsEnd request)
+        public object Post(BulkSetCreditsFromEnd request)
         {
-            _logger.Info("BulkSetCreditsEnd: itemIds={0}, offsetTicks={1}",
+            _logger.Info("BulkSetCreditsFromEnd: itemIds={0}, offsetTicks={1}",
                 request.ItemIds, request.OffsetTicks);
+
+            if (DeprecatedRoutes.IsBulkSetCreditsEnd(Request?.PathInfo))
+            {
+                _logger.Warn("BulkSetCreditsFromEnd: called via the deprecated route {0}; use /segment_reporting/bulk_set_credits_from_end (the old name will be removed in a future release)",
+                    BulkSetCreditsFromEnd.DeprecatedRoute);
+            }
 
             if (string.IsNullOrEmpty(request.ItemIds))
             {
@@ -737,7 +749,7 @@ namespace segment_reporting.Api
                     repo.UpdateSegmentTicks(itemId, MarkerTypes.CreditsStart, creditsStartTicks);
                     return true;
                 },
-                "BulkSetCreditsEnd");
+                "BulkSetCreditsFromEnd");
         }
 
         public object Post(BulkSetSegments request)

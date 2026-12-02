@@ -1059,7 +1059,7 @@ function segmentReportingBulkSetCreditsEnd(itemIds, offsetTicks) {
 
     segmentReportingShowLoading();
 
-    return segmentReportingApiCall('bulk_set_credits_end', 'POST', JSON.stringify({
+    return segmentReportingApiCall('bulk_set_credits_from_end', 'POST', JSON.stringify({
         ItemIds: itemIds.join(','),
         OffsetTicks: offsetTicks || 0
     }))

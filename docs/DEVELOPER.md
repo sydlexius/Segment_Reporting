@@ -976,10 +976,16 @@ curl -X POST -H "X-Emby-Token: $KEY" \
 
 ---
 
-**`POST /segment_reporting/bulk_set_credits_end`**{ #post-segment_reportingbulk_set_credits_end }
+**`POST /segment_reporting/bulk_set_credits_from_end`**{ #post-segment_reportingbulk_set_credits_from_end }
 
 Sets `CreditsStart` to each item's runtime minus an offset. Useful for batch-
-setting credits markers at a fixed distance from the end of episodes.
+setting credits markers at a fixed distance from the end of episodes. It does
+not touch the `CreditsEnd` marker type.
+
+**Deprecated alias:** `POST /segment_reporting/bulk_set_credits_end` (the old
+name, renamed in #258 because it read as "set the CreditsEnd marker") still
+works for one release and logs a deprecation warning. Use the new route. Removal
+is tracked in #262.
 
 **Parameters:**
 
@@ -1015,11 +1021,11 @@ Writes through to Emby and updates the cache.
 ```bash
 # Set credits at exactly the end of runtime (offset = 0)
 curl -X POST -H "X-Emby-Token: $KEY" \
-  "http://localhost:8096/emby/segment_reporting/bulk_set_credits_end?ItemIds=12345,12346&OffsetTicks=0"
+  "http://localhost:8096/emby/segment_reporting/bulk_set_credits_from_end?ItemIds=12345,12346&OffsetTicks=0"
 
 # Set credits 2 minutes before the end (offset = 1,200,000,000 ticks)
 curl -X POST -H "X-Emby-Token: $KEY" \
-  "http://localhost:8096/emby/segment_reporting/bulk_set_credits_end?ItemIds=12345,12346&OffsetTicks=1200000000"
+  "http://localhost:8096/emby/segment_reporting/bulk_set_credits_from_end?ItemIds=12345,12346&OffsetTicks=1200000000"
 ```
 
 ---
@@ -1747,7 +1753,7 @@ background color to render correctly on both light and dark Emby themes.
 |----------|-------------|
 | `showBulkResult(prefix, result)` | Formats and displays a success/error dialog from a bulk operation result object (`{ succeeded, failed, errors }`). |
 | `bulkDelete(itemIds, markerTypes)` | Prompts for confirmation, then calls `bulk_delete` with the given item IDs and marker types. Returns a Promise. |
-| `bulkSetCreditsEnd(itemIds, offsetTicks)` | Prompts for confirmation, then calls `bulk_set_credits_end`. Returns a Promise. |
+| `bulkSetCreditsEnd(itemIds, offsetTicks)` | Prompts for confirmation, then calls `bulk_set_credits_from_end`. Returns a Promise. |
 | `bulkDetectCredits(items)` | Uses the selected provider (`getCreditsProvider()`); with `emby` (Emby has no detection endpoint) each item's library is found by PATH: the library whose `Locations` entry contains the item's `Path` most specifically, compared per path segment (case-insensitive for Windows-style paths), because `/Library/VirtualFolders` ids differ from the item's ancestor ids; a nested library wins over the outer one, and two libraries sharing that folder are refused as ambiguous. The library must have BOTH `LibraryOptions.EnableCreditsDetection` and `EnableCreditsDetectionDuringLibraryScan` (verified on 4.11.0.21: either missing, a refresh detects nothing), else the item is refused with a message, never reported as success; then `POST /Items/{id}/Refresh?MetadataRefreshMode=FullRefresh&ReplaceAllMetadata=false` runs Emby's credits detection. For EmbyCredits: accepts item ids or row objects (`{ ItemId, ItemName, ItemType }`). Resolves missing item types with one `/Items` request, sends episodes to EmbyCredits `ProcessEpisode` one at a time and all movies to ONE `DetectMovies` call (EmbyCredits refuses a second movie run while one is in progress). On EmbyCredits older than 2.9.3.3, movies are reported as failed with the reason. Returns a Promise with aggregate results `{ succeeded, failed, errors }`. |
 
 #### Timing Adjustment
@@ -2855,7 +2861,7 @@ The collection is organized into folders matching the API categories:
 | Browse | 10 | `library_summary`, `series_list` (with search, filter, missing params), `season_list`, `episode_list` |
 | Items | 3 | `item_segments` (success, missing ID, not found) |
 | Edit | 5 | `update_segment` (success, invalid marker, negative ticks), `delete_segment` (success, missing ID) |
-| Bulk | 7 | `bulk_apply` (success, missing params, invalid marker), `bulk_delete`, `bulk_set_credits_end` |
+| Bulk | 8 | `bulk_apply` (success, missing params, invalid marker), `bulk_delete`, `bulk_set_credits_from_end` (+ deprecated `bulk_set_credits_end` alias) |
 | Saved Queries | 4 | Create, update, list, and delete saved queries |
 | Preferences | 3 | Get, save, and save with custom colors |
 | Info | 1 | `plugin_info` |
