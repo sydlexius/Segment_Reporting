@@ -234,7 +234,7 @@ namespace segment_reporting.Api
     }
 
     // http(s)://<host>:<port>/emby/segment_reporting/plugin_info
-    [Route("/segment_reporting/plugin_info", "GET", Summary = "Get plugin name, version, and description")]
+    [Route("/segment_reporting/plugin_info", "GET", Summary = "Get plugin name, version, description, and server capabilities")]
     [Authenticated(Roles = "admin")]
     public class GetPluginInfo : IReturn<object>
     {
@@ -384,8 +384,12 @@ namespace segment_reporting.Api
         {
             foreach (var t in types)
             {
-                if (!MarkerTypes.Valid.Contains(t))
+                if (!MarkerTypes.IsValid(t, EmbyMarkerSupport.IsCreditsEndSupported))
                 {
+                    if (MarkerTypes.IsCreditsEnd(t))
+                    {
+                        return new { error = "CreditsEnd markers need Emby Server 4.11 or newer" };
+                    }
                     return new { error = "Invalid markerType: " + t };
                 }
             }
@@ -413,6 +417,10 @@ namespace segment_reporting.Api
                 var validationError = ValidateMarkerTypes(markerTypes);
                 if (validationError != null)
                     return validationError;
+
+                // Validation ignores case but the writer and the source lookups switch on the
+                // exact constants, so canonicalize once here for every bulk operation (#267 review).
+                markerTypes = markerTypes.Select(MarkerTypes.Canonical).ToArray();
             }
 
             int succeeded = 0;
@@ -595,14 +603,15 @@ namespace segment_reporting.Api
             {
                 return new { error = "ticks must be non-negative" };
             }
+            string markerType = MarkerTypes.Canonical(request.MarkerType);
 
             try
             {
                 long internalId = long.Parse(request.ItemId);
-                WriteSegmentToEmby(internalId, request.MarkerType, request.Ticks);
+                WriteSegmentToEmby(internalId, markerType, request.Ticks);
 
                 SegmentRepository repo = GetRepository();
-                repo.UpdateSegmentTicks(request.ItemId, request.MarkerType, request.Ticks);
+                repo.UpdateSegmentTicks(request.ItemId, markerType, request.Ticks);
 
                 return new { success = true };
             }
@@ -625,14 +634,15 @@ namespace segment_reporting.Api
             var validationError = ValidateMarkerTypes(request.MarkerType);
             if (validationError != null)
                 return validationError;
+            string markerType = MarkerTypes.Canonical(request.MarkerType);
 
             try
             {
                 long internalId = long.Parse(request.ItemId);
-                WriteSegmentToEmby(internalId, request.MarkerType, null);
+                WriteSegmentToEmby(internalId, markerType, null);
 
                 SegmentRepository repo = GetRepository();
-                repo.DeleteSegment(request.ItemId, request.MarkerType);
+                repo.DeleteSegment(request.ItemId, markerType);
 
                 return new { success = true };
             }
@@ -669,9 +679,25 @@ namespace segment_reporting.Api
                 return new { error = "Source item not found in cache" };
             }
 
+            // A requested CreditsStart + CreditsEnd pair is applied to each target in ONE write and
+            // validated on the combined values (#267 review): applied one at a time, the start could
+            // be refused against the target's old end while the end still saved, leaving a pair the
+            // request never asked for. Each requested type still counts once.
+            var requested = SplitAndTrim(request.MarkerTypes).Select(MarkerTypes.Canonical).ToArray();
+            bool pairCredits = EmbyMarkerSupport.IsCreditsEndSupported
+                && requested.Contains(MarkerTypes.CreditsStart)
+                && requested.Contains(MarkerTypes.CreditsEnd);
+            var pairOutcome = new Dictionary<string, CreditsPairOutcome>();
+
             return ExecuteBulkOperation(request.TargetItemIds, request.MarkerTypes,
                 (targetId, markerType) =>
                 {
+                    bool isCreditsType = markerType == MarkerTypes.CreditsStart || markerType == MarkerTypes.CreditsEnd;
+                    if (pairCredits && isCreditsType)
+                    {
+                        return ApplyCreditsPair(repo, sourceSegment, targetId, markerType, pairOutcome);
+                    }
+
                     long? sourceTicks = GetTicksForMarkerType(sourceSegment, markerType);
                     if (!sourceTicks.HasValue)
                         return false;
@@ -699,11 +725,36 @@ namespace segment_reporting.Api
             }
 
             SegmentRepository repo = GetRepository();
+            bool creditsEndSupported = EmbyMarkerSupport.IsCreditsEndSupported;
 
-            return ExecuteBulkOperation(request.ItemIds, request.MarkerTypes,
+            // Deleting an item's credits deletes the whole credits span (#260 review): on 4.11+,
+            // removing CreditsStart first removes the item's CreditsEnd, because the single-marker
+            // rule refuses to leave a CreditsEnd behind. That runs INSIDE the CreditsStart action so
+            // succeeded/failed still count one per REQUESTED type (UI totals unchanged), and a
+            // CreditsEnd failure is reported against the CreditsStart it blocked. Order, including an
+            // explicitly requested CreditsEnd, comes from MarkerOrder.BulkDeleteOrder, which also
+            // canonicalizes case: the writer switches on the exact constants, so a lower-case type
+            // must never reach the cascade and then fail after CreditsEnd is already gone.
+            var requested = SplitAndTrim(request.MarkerTypes);
+
+            // Validate the request AS SENT, before reordering, so the first bad type is the one named.
+            var validationError = ValidateMarkerTypes(requested);
+            if (validationError != null)
+            {
+                return validationError;
+            }
+            bool cascade = MarkerOrder.CascadesCreditsEnd(requested, creditsEndSupported);
+            string requestedInOrder = string.Join(",", MarkerOrder.BulkDeleteOrder(requested));
+
+            return ExecuteBulkOperation(request.ItemIds, requestedInOrder,
                 (itemId, markerType) =>
                 {
                     long internalId = long.Parse(itemId);
+                    if (cascade && markerType == MarkerTypes.CreditsStart)
+                    {
+                        WriteSegmentToEmby(internalId, MarkerTypes.CreditsEnd, null);
+                        repo.DeleteSegment(itemId, MarkerTypes.CreditsEnd);
+                    }
                     WriteSegmentToEmby(internalId, markerType, null);
                     repo.DeleteSegment(itemId, markerType);
                     return true;
@@ -875,25 +926,32 @@ namespace segment_reporting.Api
             }
         }
 
-        // Enforces IntroStart <= IntroEnd <= CreditsStart, but only for a pair whose
-        // markers this request actually touches (so a pre-existing inversion does not
-        // block an unrelated edit).
+        // Enforces IntroStart <= IntroEnd <= CreditsStart <= CreditsEnd (MarkerOrder), but only
+        // for a pair whose markers this request actually touches (so a pre-existing inversion
+        // does not block an unrelated edit). Bulk set never writes CreditsEnd itself, but moving
+        // CreditsStart is checked against the item's existing CreditsEnd (#260).
         private static void ValidateMarkerOrder(List<ChapterInfo> chapterList, BulkSetItem item)
         {
-            long? introStart = FindMarkerTicks(chapterList, MarkerType.IntroStart);
-            long? introEnd = FindMarkerTicks(chapterList, MarkerType.IntroEnd);
-            long? creditsStart = FindMarkerTicks(chapterList, MarkerType.CreditsStart);
+            string error = MarkerOrder.Validate(
+                FindMarkerTicks(chapterList, MarkerType.IntroStart),
+                FindMarkerTicks(chapterList, MarkerType.IntroEnd),
+                FindMarkerTicks(chapterList, MarkerType.CreditsStart),
+                FindCreditsEndTicks(chapterList),
+                item.IntroStartTicks.HasValue,
+                item.IntroEndTicks.HasValue,
+                item.CreditsStartTicks.HasValue,
+                false);
+            if (error != null)
+            {
+                throw new ArgumentException(error);
+            }
+        }
 
-            if ((item.IntroStartTicks.HasValue || item.IntroEndTicks.HasValue)
-                && introStart.HasValue && introEnd.HasValue && introEnd.Value < introStart.Value)
-            {
-                throw new ArgumentException("IntroEnd must be greater than or equal to IntroStart");
-            }
-            if ((item.IntroEndTicks.HasValue || item.CreditsStartTicks.HasValue)
-                && introEnd.HasValue && creditsStart.HasValue && creditsStart.Value < introEnd.Value)
-            {
-                throw new ArgumentException("CreditsStart must be greater than or equal to IntroEnd");
-            }
+        private static long? FindCreditsEndTicks(List<ChapterInfo> chapterList)
+        {
+            return EmbyMarkerSupport.IsCreditsEndSupported
+                ? FindMarkerTicks(chapterList, EmbyMarkerSupport.CreditsEndMarkerType)
+                : null;
         }
 
         private static long? FindMarkerTicks(List<ChapterInfo> chapterList, MarkerType markerType)
@@ -1102,7 +1160,12 @@ namespace segment_reporting.Api
             {
                 name = plugin.Name,
                 version = version.ToString(),
-                description = plugin.Description
+                description = plugin.Description,
+                capabilities = new
+                {
+                    // Emby 4.11+ CreditsEnd markers are cached, returned, and deletable (#260).
+                    creditsEnd = EmbyMarkerSupport.IsCreditsEndSupported
+                }
             };
         }
 
@@ -1183,7 +1246,71 @@ namespace segment_reporting.Api
             return new { success = true };
         }
 
+        private sealed class CreditsPairOutcome
+        {
+            public HashSet<string> Written { get; } = new HashSet<string>();
+
+            public Exception Error { get; set; }
+        }
+
+        /// <summary>
+        /// Applies the source's credits markers to one target in a single write. The first requested
+        /// credits type does the write and records it; later calls replay that record. Each type is
+        /// counted like the single-marker path: a type the source lacks is skipped (false), and a
+        /// written type succeeds or fails with the shared write.
+        /// </summary>
+        private bool ApplyCreditsPair(SegmentRepository repo, SegmentInfo source, string targetId, string markerType, Dictionary<string, CreditsPairOutcome> outcomes)
+        {
+            if (!outcomes.TryGetValue(targetId, out var outcome))
+            {
+                outcome = new CreditsPairOutcome();
+                outcomes[targetId] = outcome;
+
+                var changes = CreditsPairApply.Changes(source.CreditsStartTicks, source.CreditsEndTicks);
+                foreach (var change in changes)
+                {
+                    outcome.Written.Add(change.Key);
+                }
+
+                if (changes.Count > 0)
+                {
+                    try
+                    {
+                        WriteSegmentsToEmby(long.Parse(targetId), changes);
+                        foreach (var change in changes)
+                        {
+                            repo.UpdateSegmentTicks(targetId, change.Key, change.Value.Value);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        outcome.Error = ex;
+                    }
+                }
+            }
+
+            switch (CreditsPairApply.Count(markerType, outcome.Written, outcome.Error != null))
+            {
+                case CreditsPairApply.Result.Skipped:
+                    return false;
+                case CreditsPairApply.Result.Failed:
+                    throw new ArgumentException(outcome.Error.Message, outcome.Error);
+                default:
+                    return true;
+            }
+        }
+
         private void WriteSegmentToEmby(long internalId, string markerType, long? ticks)
+        {
+            WriteSegmentsToEmby(internalId, new[] { new KeyValuePair<string, long?>(markerType, ticks) });
+        }
+
+        /// <summary>
+        /// Applies several marker changes (null ticks = delete) to one item, validates the credits
+        /// ordering ONCE on the combined result, and saves once. Nothing reaches Emby when the
+        /// result is refused, and nothing is saved when no change modified the list.
+        /// </summary>
+        private void WriteSegmentsToEmby(long internalId, IEnumerable<KeyValuePair<string, long?>> changes)
         {
             var item = _libraryManager.GetItemById(internalId);
             if (item == null)
@@ -1196,48 +1323,74 @@ namespace segment_reporting.Api
                 ? new List<ChapterInfo>(chapters)
                 : new List<ChapterInfo>();
 
-            MarkerType embyMarkerType;
-            switch (markerType)
+            bool modified = false;
+            bool touchesCredits = false;
+            foreach (var change in changes)
             {
-                case MarkerTypes.IntroStart:
-                    embyMarkerType = MarkerType.IntroStart;
-                    break;
-                case MarkerTypes.IntroEnd:
-                    embyMarkerType = MarkerType.IntroEnd;
-                    break;
-                case MarkerTypes.CreditsStart:
-                    embyMarkerType = MarkerType.CreditsStart;
-                    break;
-                default:
-                    throw new ArgumentException("Invalid marker type: " + markerType);
-            }
+                MarkerType embyMarkerType = ToEmbyMarkerType(change.Key);
+                touchesCredits |= embyMarkerType == MarkerType.CreditsStart
+                    || (EmbyMarkerSupport.IsCreditsEndSupported && embyMarkerType == EmbyMarkerSupport.CreditsEndMarkerType);
+                var existing = chapterList.FindIndex(c => c.MarkerType == embyMarkerType);
 
-            var existing = chapterList.FindIndex(c => c.MarkerType == embyMarkerType);
-
-            if (ticks.HasValue)
-            {
-                if (existing >= 0)
+                if (change.Value.HasValue)
                 {
-                    chapterList[existing].StartPositionTicks = ticks.Value;
-                }
-                else
-                {
-                    chapterList.Add(new ChapterInfo
+                    if (existing >= 0)
                     {
-                        StartPositionTicks = ticks.Value,
-                        MarkerType = embyMarkerType
-                    });
+                        chapterList[existing].StartPositionTicks = change.Value.Value;
+                    }
+                    else
+                    {
+                        chapterList.Add(new ChapterInfo
+                        {
+                            StartPositionTicks = change.Value.Value,
+                            MarkerType = embyMarkerType
+                        });
+                    }
+                    modified = true;
                 }
-            }
-            else
-            {
-                if (existing >= 0)
+                else if (existing >= 0)
                 {
                     chapterList.RemoveAt(existing);
+                    modified = true;
                 }
+            }
+
+            if (!modified)
+            {
+                // Only deletes of markers the item does not have: no write to Emby (a bulk credits
+                // delete probes CreditsEnd on every item). An untouched list cannot break ordering.
+                return;
+            }
+
+            // Checked on the post-edit list, so a delete of CreditsStart that would orphan a
+            // CreditsEnd, or a move past it, is refused before anything reaches Emby (#260).
+            string orderError = MarkerOrder.ValidateCreditsEnd(
+                FindMarkerTicks(chapterList, MarkerType.CreditsStart),
+                FindCreditsEndTicks(chapterList),
+                touchesCredits);
+            if (orderError != null)
+            {
+                throw new ArgumentException(orderError);
             }
 
             _itemRepository.SaveChapters(item.InternalId, chapterList);
+        }
+
+        private static MarkerType ToEmbyMarkerType(string markerType)
+        {
+            switch (markerType)
+            {
+                case MarkerTypes.IntroStart:
+                    return MarkerType.IntroStart;
+                case MarkerTypes.IntroEnd:
+                    return MarkerType.IntroEnd;
+                case MarkerTypes.CreditsStart:
+                    return MarkerType.CreditsStart;
+                case MarkerTypes.CreditsEnd when EmbyMarkerSupport.IsCreditsEndSupported:
+                    return EmbyMarkerSupport.CreditsEndMarkerType;
+                default:
+                    throw new ArgumentException("Invalid marker type: " + markerType);
+            }
         }
 
         private static long? GetTicksForMarkerType(SegmentInfo segment, string markerType)
@@ -1250,6 +1403,8 @@ namespace segment_reporting.Api
                     return segment.IntroEndTicks;
                 case MarkerTypes.CreditsStart:
                     return segment.CreditsStartTicks;
+                case MarkerTypes.CreditsEnd:
+                    return segment.CreditsEndTicks;
                 default:
                     return null;
             }

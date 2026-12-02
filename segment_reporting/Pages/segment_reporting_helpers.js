@@ -167,6 +167,18 @@ function segmentReportingApiCall(endpoint, method, data) {
     }
 }
 
+// Single-item write (update_segment / delete_segment). The API reports a refused write as HTTP
+// 200 with { error }, so this turns that body into a rejection carrying the server's message;
+// otherwise callers would announce success for a write that never happened (#260).
+function segmentReportingApiWrite(endpoint, data) {
+    return segmentReportingApiCall(endpoint, 'POST', data).then(function (result) {
+        if (result && result.error) {
+            throw new Error(result.error);
+        }
+        return result;
+    });
+}
+
 function segmentReportingShowLoading() {
     Dashboard.showLoadingMsg();
 }
@@ -431,6 +443,25 @@ function segmentReportingRenderTimestamp(ticks, itemId) {
            'title="Click to play at ' + display + '" ' +
            'style="color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; cursor: pointer;">' +
            display + '</a>';
+}
+
+// Server capabilities from plugin_info (#260). creditsEnd: the server is Emby 4.11+ and the
+// plugin caches CreditsEnd markers. Cached for the page session; a failed lookup is logged and
+// reported as "no capabilities" (columns stay hidden) rather than breaking the page.
+var segmentReportingCapabilitiesPromise = null;
+
+function segmentReportingGetCapabilities() {
+    if (!segmentReportingCapabilitiesPromise) {
+        segmentReportingCapabilitiesPromise = segmentReportingApiCall('plugin_info', 'GET').then(function (info) {
+            var caps = (info && info.capabilities) || {};
+            return { creditsEnd: caps.creditsEnd === true };
+        }, function (err) {
+            console.error('Segment Reporting: plugin_info capabilities lookup failed', err);
+            segmentReportingCapabilitiesPromise = null;
+            return { creditsEnd: false };
+        });
+    }
+    return segmentReportingCapabilitiesPromise;
 }
 
 function segmentReportingApiCallWithLoading(endpoint, method, data) {
@@ -1531,12 +1562,12 @@ function segmentReportingCreateInlineEditor(config) {
             (function (update) {
                 chain = chain.then(function () {
                     if (update.type === 'delete') {
-                        return segmentReportingApiCall('delete_segment', 'POST', JSON.stringify({
+                        return segmentReportingApiWrite('delete_segment', JSON.stringify({
                             ItemId: itemId,
                             MarkerType: update.marker
                         }));
                     }
-                    return segmentReportingApiCall('update_segment', 'POST', JSON.stringify({
+                    return segmentReportingApiWrite('update_segment', JSON.stringify({
                         ItemId: itemId,
                         MarkerType: update.marker,
                         Ticks: update.ticks
@@ -1560,7 +1591,7 @@ function segmentReportingCreateInlineEditor(config) {
                 setActionsDisabled(false);
                 segmentReportingHideLoading();
                 console.error('Failed to save segments:', error);
-                segmentReportingShowError('Failed to save segment changes.');
+                segmentReportingShowError(segmentReportingSaveErrorText(error));
             });
     }
 
@@ -2204,6 +2235,13 @@ function segmentReportingDescribeSegmentChart(canvas, caption, labels, segmentDa
     segmentReportingDescribeChart(canvas, label, table);
 }
 
+// Inline-editor save failure text: apiWrite carries the server's reason (for example a
+// CreditsEnd ordering rule, #260), so the admin is told WHY the save was refused.
+function segmentReportingSaveErrorText(error) {
+    var reason = error && error.message ? String(error.message) : '';
+    return 'Failed to save segment changes.' + (reason ? ' ' + reason : '');
+}
+
 function getSegmentReportingHelpers() {
     return {
         ticksToTime: segmentReportingTicksToTime,
@@ -2214,6 +2252,8 @@ function getSegmentReportingHelpers() {
         navigate: segmentReportingNavigate,
         getQueryParam: segmentReportingGetQueryParam,
         apiCall: segmentReportingApiCall,
+        apiWrite: segmentReportingApiWrite,
+        getCapabilities: segmentReportingGetCapabilities,
         showLoading: segmentReportingShowLoading,
         hideLoading: segmentReportingHideLoading,
         showError: segmentReportingShowError,

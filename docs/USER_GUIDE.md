@@ -17,9 +17,11 @@ markers in your Emby libraries. These markers are the timestamps that power
 Emby's "Skip Intro" and "Skip Credits" buttons during playback.
 
 The plugin tracks three marker types - **Intro Start**, **Intro End**, and
-**Credits Start** - which are the marker types that Emby currently supports.
-Other segment types such as recaps, previews, commercials, and mid/post-credit
-scenes are not supported by Emby's chapter system and cannot be tracked here.
+**Credits Start** - which every supported Emby version has. On Emby 4.11 or
+newer it also shows **Credits End**, a marker Emby 4.11 adds when a scene
+follows the credits (a post-credits scene). Credits End is shown read-only: you
+can see and delete it, but not edit it, in this version. Other segment types
+such as recaps, previews, and commercials cannot be tracked here.
 
 The plugin builds a local index of all your segment data so you can:
 
@@ -263,6 +265,7 @@ Inside each season accordion is a table listing every episode with columns for:
 | **Intro Start** | Timestamp where the intro begins |
 | **Intro End** | Timestamp where the intro ends |
 | **Credits Start** | Timestamp where the credits begin |
+| **Credits End** | Emby 4.11 or newer only: timestamp where the credits end and a post-credits scene begins. Read-only. |
 | **Actions** | An **Actions** dropdown menu for editing, adjusting timing, deleting, copying, and more |
 
 Timestamp values appear as clickable links (see Playback Links below). A dash
@@ -338,7 +341,11 @@ To remove markers from an episode:
 2. Hover over **Delete** to open the submenu.
 3. Choose what to remove:
    - **Intros** - removes Intro Start and Intro End markers
-   - **Credits** - removes the Credits Start marker
+   - **Credits** - removes the Credits Start marker, and on Emby 4.11 or newer
+     the Credits End marker too (Credits End is removed first, because a Credits
+     End cannot exist without a Credits Start). The same applies to the
+     season and series **Delete** menus and the custom query **Delete Credits**
+     bulk button
    - **Both** - removes all markers from the episode
 4. Confirm the deletion when prompted.
 

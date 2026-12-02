@@ -386,7 +386,8 @@ segment markers.
 | `IntroEndTicks` | BIGINT | Yes | Intro end position in ticks |
 | `CreditsStartTicks` | BIGINT | Yes | Credits start position in ticks |
 | `HasIntro` | INT | No | 1 if either IntroStartTicks or IntroEndTicks is set |
-| `HasCredits` | INT | No | 1 if CreditsStartTicks is set |
+| `HasCredits` | INT | No | 1 if CreditsStartTicks is set (CreditsEnd does not count) |
+| `CreditsEndTicks` | BIGINT | Yes | Emby 4.11+ CreditsEnd position in ticks; always null on older servers (#260). Added by migration, so its position in `SELECT *` varies: `SegmentRepository` resolves its ordinal from `PRAGMA table_info` instead of a fixed index. |
 
 #### SyncStatus Table
 
@@ -777,7 +778,7 @@ Updates or adds a single segment marker on one item.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `ItemId` | string | Yes | Emby item ID |
-| `MarkerType` | string | Yes | `IntroStart`, `IntroEnd`, or `CreditsStart` |
+| `MarkerType` | string | Yes | `IntroStart`, `IntroEnd`, `CreditsStart`, or (Emby 4.11+) `CreditsEnd` |
 | `Ticks` | long | Yes | Timestamp in ticks (must be >= 0) |
 
 **Response:**
@@ -793,6 +794,8 @@ Updates or adds a single segment marker on one item.
 | Missing `ItemId` | `{ "error": "itemId is required" }` |
 | Invalid `MarkerType` | `{ "error": "Invalid markerType: BadValue" }` |
 | Negative ticks | `{ "error": "ticks must be non-negative" }` |
+| `CreditsEnd` on a server older than 4.11 | `{ "error": "CreditsEnd markers need Emby Server 4.11 or newer" }` |
+| `CreditsStart` moved after an existing `CreditsEnd` (or `CreditsEnd` before `CreditsStart`) | `{ "error": "CreditsEnd must be greater than or equal to CreditsStart" }` |
 | Emby write failure | `{ "error": "<exception message>" }` |
 
 **Write-through behavior:** Loads the item's chapter list from Emby, updates or
@@ -815,7 +818,7 @@ Removes a single segment marker from an item.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `ItemId` | string | Yes | Emby item ID |
-| `MarkerType` | string | Yes | `IntroStart`, `IntroEnd`, or `CreditsStart` |
+| `MarkerType` | string | Yes | `IntroStart`, `IntroEnd`, `CreditsStart`, or (Emby 4.11+) `CreditsEnd` |
 
 **Response:**
 
@@ -829,6 +832,8 @@ Removes a single segment marker from an item.
 |-----------|----------|
 | Missing `ItemId` | `{ "error": "itemId is required" }` |
 | Invalid `MarkerType` | `{ "error": "Invalid markerType: BadValue" }` |
+| `CreditsEnd` on a server older than 4.11 | `{ "error": "CreditsEnd markers need Emby Server 4.11 or newer" }` |
+| Deleting `CreditsStart` while a `CreditsEnd` exists | `{ "error": "CreditsEnd needs a CreditsStart before it; delete CreditsEnd first or set CreditsStart" }` |
 | Emby write failure | `{ "error": "<exception message>" }` |
 
 **Write-through behavior:** Loads the item's chapter list from Emby, removes the
@@ -897,7 +902,7 @@ Removes segment markers from multiple items.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `ItemIds` | string | Yes | Comma-separated item IDs |
-| `MarkerTypes` | string | Yes | Comma-separated: `IntroStart`, `IntroEnd`, `CreditsStart` |
+| `MarkerTypes` | string | Yes | Comma-separated: `IntroStart`, `IntroEnd`, `CreditsStart`, and on Emby 4.11+ `CreditsEnd` |
 
 **Response:**
 
@@ -907,6 +912,17 @@ Removes segment markers from multiple items.
 
 **Behavior:** For each item and marker type combination, removes the chapter
 entry from Emby and sets the tick column to NULL in SQLite.
+
+On Emby 4.11+, deleting `CreditsStart` deletes the whole credits span: the item's
+`CreditsEnd` is removed first, inside the same per-item step (a `CreditsEnd` may
+not outlive its `CreditsStart`, so the reverse order would be refused). Counts
+stay one per REQUESTED type, so `CreditsStart` alone still counts 1 per item;
+a failure removing the `CreditsEnd` is reported against `CreditsStart`. An
+explicitly requested `CreditsEnd` is processed before `CreditsStart`, and
+marker types are matched case-insensitively and normalized to their canonical
+names before any write (`MarkerOrder.BulkDeleteOrder` and
+`MarkerOrder.CascadesCreditsEnd`). Deleting a marker the item does not have
+is a no-op that does not write to Emby.
 
 **Errors:**
 
@@ -1411,7 +1427,8 @@ curl -X POST -H "X-Emby-Token: $KEY" \
 
 **`GET /segment_reporting/plugin_info`**{ #get-segment_reportingplugin_info }
 
-Returns the plugin name, version, and description.
+Returns the plugin name, version, description, and what the running Emby
+server supports.
 
 **Parameters:** None
 
@@ -1421,9 +1438,16 @@ Returns the plugin name, version, and description.
 {
   "name": "Segment Reporting",
   "version": "1.0.0.0",
-  "description": "Caches and reports on media segment markers (Intros, Credits) with interactive charts, inline editing, and bulk management."
+  "description": "Caches and reports on media segment markers (Intros, Credits) with interactive charts, inline editing, and bulk management.",
+  "capabilities": { "creditsEnd": true }
 }
 ```
+
+`capabilities.creditsEnd` is `true` when the server's `MarkerType` enum defines
+`CreditsEnd` (value 4, Emby 4.11+). The plugin compiles against an older SDK, so
+it is detected at runtime by value AND name (`EmbyMarkerSupport`). Pages read it
+through `helpers.getCapabilities()` to decide whether to show the Credits End
+column.
 
 ```bash
 curl -H "X-Emby-Token: $KEY" \

@@ -37,6 +37,8 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
         var libraryName = null;
         var creditsDetectorAvailable = false; // EmbyCredits selected + installed: series bulk detect
         var creditsDetectorMovies = false;    // selected provider can detect movie credits
+        // Emby 4.11+ CreditsEnd column (#260); read-only, shown only when the server supports it.
+        var creditsEndSupported = false;
 
         // Re-read the SELECTED provider (#259) and update the menu flags. A failed /Plugins or
         // preferences read is not cached, so this retries it. Called at page load and whenever a
@@ -298,6 +300,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 case 'introStart': return item.IntroStartTicks || 0;
                 case 'introEnd': return item.IntroEndTicks || 0;
                 case 'creditsStart': return item.CreditsStartTicks || 0;
+                case 'creditsEnd': return item.CreditsEndTicks || 0;
                 default: return 0;
             }
         }
@@ -639,7 +642,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             tbody.innerHTML = '';
 
             if (filteredMovieData.length === 0) {
-                tbody.appendChild(helpers.createEmptyRow('No movies found. Try adjusting your filters.', 5));
+                tbody.appendChild(helpers.createEmptyRow('No movies found. Try adjusting your filters.', creditsEndSupported ? 6 : 5));
                 return;
             }
 
@@ -665,6 +668,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 '<td class="tick-cell" data-marker="IntroStart" style="' + centerStyle + '">' + helpers.renderTimestamp(movie.IntroStartTicks, movie.ItemId) + '</td>' +
                 '<td class="tick-cell" data-marker="IntroEnd" style="' + centerStyle + '">' + helpers.renderTimestamp(movie.IntroEndTicks, movie.ItemId) + '</td>' +
                 '<td class="tick-cell" data-marker="CreditsStart" style="' + centerStyle + '">' + helpers.renderTimestamp(movie.CreditsStartTicks, movie.ItemId) + '</td>' +
+                (creditsEndSupported
+                    ? '<td class="credits-end-cell" style="' + centerStyle + '">' + helpers.renderTimestamp(movie.CreditsEndTicks, movie.ItemId) + '</td>'
+                    : '') +
                 '<td style="' + centerStyle + '">' + buildMovieActionButtons() + '</td>';
 
             attachMovieRowActions(row, movie);
@@ -739,6 +745,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                         movie.IntroStartTicks = data.IntroStartTicks;
                         movie.IntroEndTicks = data.IntroEndTicks;
                         movie.CreditsStartTicks = data.CreditsStartTicks;
+                        movie.CreditsEndTicks = data.CreditsEndTicks;
                         movie.HasIntro = data.HasIntro;
                         movie.HasCredits = data.HasCredits;
                     }
@@ -883,6 +890,9 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 if (movie.IntroEndTicks > 0) markers.push('IntroEnd');
             }
             if (groupType === 'credits' || groupType === 'both') {
+                // CreditsEnd (Emby 4.11+) goes first: the server refuses to remove a
+                // CreditsStart that would leave a CreditsEnd behind (#260).
+                if (movie.CreditsEndTicks > 0) markers.push('CreditsEnd');
                 if (movie.CreditsStartTicks > 0) markers.push('CreditsStart');
             }
 
@@ -898,7 +908,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             var promise = Promise.resolve();
             markers.forEach(function (markerType) {
                 promise = promise.then(function () {
-                    return helpers.apiCall('delete_segment', 'POST', JSON.stringify({
+                    return helpers.apiWrite('delete_segment', JSON.stringify({
                         ItemId: movie.ItemId,
                         MarkerType: markerType
                     }));
@@ -913,7 +923,7 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
             .catch(function (error) {
                 helpers.hideLoading();
                 console.error('Failed to delete segments:', error);
-                helpers.showError('Failed to delete segment(s).');
+                helpers.showError('Failed to delete segment(s)' + (error && error.message ? ': ' + error.message : '.'));
             });
         }
 
@@ -986,6 +996,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
 
             Promise.all([
                 refreshDetectorFlags(),
+                helpers.getCapabilities().then(function (caps) {
+                    creditsEndSupported = caps.creditsEnd;
+                    var th = view.querySelector('#movieTable th.col-credits-end');
+                    if (th) th.hidden = !creditsEndSupported;
+                }),
                 helpers.loadPreferences()
             ]).then(function () {
                 loadLibraryData();
