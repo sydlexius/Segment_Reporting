@@ -52,3 +52,10 @@ segment_reporting/embylibs/
 # downloaded into the repo root, where it was untracked but stageable.
 *.pem
 *.key
+
+# Gortex code-intelligence output (machine-local; `gortex init` regenerates it)
+.agents/skills/gortex-*/
+.github/skills/gortex-*/
+.opencode/skills/gortex-*/
+/opencode.json
+/AGENTS.md
