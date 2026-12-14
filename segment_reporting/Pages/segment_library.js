@@ -353,17 +353,6 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 ', ' + (movieSortAscending ? 'ascending' : 'descending') + '.');
         }
 
-        // Activate a sortable header via keyboard (Enter or Space).
-        function handleSortKeydown(handler) {
-            return function (e) {
-                if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
-                var th = e.target.closest('th[data-sort]');
-                if (!th) return;
-                e.preventDefault();
-                handler(e);
-            };
-        }
-
         // ── Chart ──
 
         function updateChart() {
@@ -975,13 +964,11 @@ define([Dashboard.getConfigurationResourceUrl('segment_reporting_helpers.js')], 
                 var seriesThead = view.querySelector('#seriesTable thead');
                 if (seriesThead) {
                     seriesThead.addEventListener('click', handleSeriesSortClick);
-                    seriesThead.addEventListener('keydown', handleSortKeydown(handleSeriesSortClick));
                 }
 
                 var movieThead = view.querySelector('#movieTable thead');
                 if (movieThead) {
                     movieThead.addEventListener('click', handleMovieSortClick);
-                    movieThead.addEventListener('keydown', handleSortKeydown(handleMovieSortClick));
                 }
 
                 var searchBox = view.querySelector('#searchBox');

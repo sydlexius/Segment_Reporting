@@ -48,10 +48,14 @@
                 <style>
                     .tblSeries th[data-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
                     .tblSeries th[data-sort]:hover { color: #2196F3; }
+                    .tblSeries .sort-button { appearance: none; background: none; border: 0; margin: 0; padding: 0; font: inherit; color: inherit; text-align: inherit; white-space: inherit; cursor: inherit; }
+                    .tblSeries .sort-button:focus-visible { outline: 2px solid #2196F3; outline-offset: 2px; }
                     .tblSeries th .sort-arrow { margin-left: 4px; font-size: 0.8em; opacity: 0.4; }
                     .tblSeries th.sort-active .sort-arrow { opacity: 1; }
                     .tblMovies th[data-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
                     .tblMovies th[data-sort]:hover { color: #2196F3; }
+                    .tblMovies .sort-button { appearance: none; background: none; border: 0; margin: 0; padding: 0; font: inherit; color: inherit; text-align: inherit; white-space: inherit; cursor: inherit; }
+                    .tblMovies .sort-button:focus-visible { outline: 2px solid #2196F3; outline-offset: 2px; }
                     .tblMovies th .sort-arrow { margin-left: 4px; font-size: 0.8em; opacity: 0.4; }
                     .tblMovies th.sort-active .sort-arrow { opacity: 1; }
                 </style>
@@ -60,13 +64,13 @@
                         <caption class="sr-only" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;">Segment coverage by series. Column headers are sortable; press Enter or Space on a header to sort.</caption>
                         <thead>
                             <tr>
-                                <th scope="col" data-sort="name" tabindex="0" role="button" aria-sort="ascending" style="text-align: left;">Name <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="total" tabindex="0" role="button" style="text-align: left;">Total Items <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="intro" tabindex="0" role="button" style="text-align: left;">With Intro <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="credits" tabindex="0" role="button" style="text-align: left;">With Credits <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="both" tabindex="0" role="button" style="text-align: left;">Both <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="introPct" tabindex="0" role="button" style="text-align: left;">Intro % <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="creditsPct" tabindex="0" role="button" style="text-align: left;">Credits % <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
+                                <th scope="col" data-sort="name" aria-sort="ascending" style="text-align: left;"><button type="button" class="sort-button">Name <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="total" style="text-align: left;"><button type="button" class="sort-button">Total Items <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="intro" style="text-align: left;"><button type="button" class="sort-button">With Intro <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="credits" style="text-align: left;"><button type="button" class="sort-button">With Credits <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="both" style="text-align: left;"><button type="button" class="sort-button">Both <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="introPct" style="text-align: left;"><button type="button" class="sort-button">Intro % <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="creditsPct" style="text-align: left;"><button type="button" class="sort-button">Credits % <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
                                 <th scope="col" id="thSeriesActions" style="text-align: center;">Actions</th>
                             </tr>
                         </thead>
@@ -89,11 +93,11 @@
                         <caption class="sr-only" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;">Segment markers by movie. Column headers are sortable; press Enter or Space on a header to sort.</caption>
                         <thead>
                             <tr>
-                                <th scope="col" data-sort="name" tabindex="0" role="button" aria-sort="ascending">Name <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="introStart" tabindex="0" role="button">Intro Start <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="introEnd" tabindex="0" role="button">Intro End <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="creditsStart" tabindex="0" role="button">Credits Start <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
-                                <th scope="col" data-sort="creditsEnd" tabindex="0" role="button" class="col-credits-end" hidden>Credits End <span class="sort-arrow" aria-hidden="true">&#9650;</span></th>
+                                <th scope="col" data-sort="name" aria-sort="ascending"><button type="button" class="sort-button">Name <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="introStart"><button type="button" class="sort-button">Intro Start <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="introEnd"><button type="button" class="sort-button">Intro End <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="creditsStart"><button type="button" class="sort-button">Credits Start <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
+                                <th scope="col" data-sort="creditsEnd" class="col-credits-end" hidden><button type="button" class="sort-button">Credits End <span class="sort-arrow" aria-hidden="true">&#9650;</span></button></th>
                                 <th scope="col">Actions</th>
                             </tr>
                         </thead>
