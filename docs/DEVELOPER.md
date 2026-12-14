@@ -2549,11 +2549,15 @@ entirely.
 | `lint:js` | `eslint Pages/*.js ...` | Lint JavaScript files |
 | `prepare` | `lefthook install` | Auto-install git hooks after `npm ci` |
 
-**Updating Chart.js:** To upgrade the bundled Chart.js version, bump the
-version in `package.json`, run `npm run build:chart`, and commit the resulting
-`segment_reporting_chart.min.js`. The chart build uses rollup with tree-shaking
-to include only bar chart components, producing a bundle roughly 30% smaller
-than the full Chart.js distribution.
+**Updating Chart.js:** In `segment_reporting/`, run `npm install --save-dev
+--save-exact chart.js@X.Y.Z` (on a Dependabot branch, which has already updated
+the lockfile, run `npm ci` instead), then `npm run build:chart`. Commit
+`package.json`, `package-lock.json`, and `segment_reporting_chart.min.js`.
+`tests/js/chart-bundle.test.mjs` fails when the bundle and `package.json`
+versions differ, so a Dependabot PR that bumps `chart.js` stays red until the
+bundle is rebuilt. The chart build uses rollup with tree-shaking to include only
+bar chart components, producing a bundle roughly 30% smaller than the full
+Chart.js distribution.
 
 ### Auto-Deploy for Local Development
 
@@ -2662,8 +2666,9 @@ The same validators are also fuzzed with SharpFuzz (Docker, local-only); see
 
 ### JavaScript Unit Tests (node:test)
 
-`tests/js/` covers the repo-root Node modules that support the build and CI
-tooling, currently `scripts/emby-version.mjs`: version parsing, four-part
+`tests/js/` covers the plugin's page helpers, the JS build script, the committed
+Chart.js bundle's version, and the repo-root Node modules that support CI. For
+`scripts/emby-version.mjs` that means version parsing, four-part
 numeric comparison (a string sort would place `4.10.0.20` below `4.10.0.9`),
 release-line filtering, and the classification branches that decide whether a
 pinned Emby version is current, stale, or deleted upstream. Run them with:

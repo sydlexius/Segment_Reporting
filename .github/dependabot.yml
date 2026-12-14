@@ -58,6 +58,10 @@ updates:
     open-pull-requests-limit: 5
     groups:
       npm-minor-patch:
+        # chart.js gets its own PR: it stays red until the committed bundle is
+        # rebuilt (npm run build:chart), and must not hold up the other updates.
+        exclude-patterns:
+          - "chart.js"
         update-types:
           - minor
           - patch
