@@ -4,7 +4,7 @@
  * Usage:
  *   node scripts/build-js.mjs minify   - Patch cache tags, minify JS, and patch HTML (backup originals first)
  *   node scripts/build-js.mjs restore  - Restore original JS and HTML files from backup
- *   node scripts/build-js.mjs chart    - Rebuild the custom Chart.js bundle (run once, then commit)
+ *   node scripts/build-js.mjs chart    - Rebuild the custom Chart.js bundle (after a chart.js bump, then commit)
  *
  * Called by MSBuild during Release builds (see .csproj MinifyJS/RestoreJS targets).
  */
@@ -158,6 +158,9 @@ function patchCacheBust(tag, version) {
  */
 async function buildChart() {
     const entryPoint = path.join(__dirname, 'chart-entry.mjs');
+    const { version } = JSON.parse(fs.readFileSync(
+        path.join(projectDir, 'node_modules', 'chart.js', 'package.json'), 'utf8'
+    ));
 
     const bundle = await rollup({
         input: entryPoint,
@@ -168,7 +171,7 @@ async function buildChart() {
         format: 'umd',
         name: 'Chart',
         exports: 'default',
-        banner: '/*!\n * Chart.js v4.5.1 (custom build - bar charts only)\n * https://www.chartjs.org\n * (c) 2024 Chart.js Contributors\n * Released under the MIT License\n */',
+        banner: '/*!\n * Chart.js v' + version + ' (custom build - bar charts only)\n * https://www.chartjs.org\n * (c) 2024 Chart.js Contributors\n * Released under the MIT License\n */',
     });
 
     await bundle.close();
@@ -178,7 +181,7 @@ async function buildChart() {
     writeAtomic(outPath, code);
 
     const sizeKB = (Buffer.byteLength(code, 'utf8') / 1024).toFixed(1);
-    console.log('  ' + CHART_OUTPUT + ': 195.0 KB -> ' + sizeKB + ' KB');
+    console.log('  ' + CHART_OUTPUT + ': Chart.js ' + version + ', ' + sizeKB + ' KB');
 }
 
 /**
