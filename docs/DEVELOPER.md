@@ -1834,9 +1834,11 @@ accessible alternative.
   `aria-label`; breadcrumb containers are `<nav aria-label="Breadcrumb">`.
 - Every `<canvas>` chart has `role="img"` plus an `aria-label`, and (except for
   decorative previews) a hidden data table linked via `aria-describedby`.
-- Sortable table headers use `aria-sort` (updated on sort), are keyboard
-  operable (Enter/Space), and carry `scope="col"`. Data tables have an
-  `sr-only` `<caption>`.
+- Sortable table headers are `<th scope="col">` cells that carry `aria-sort`
+  (updated on sort) and wrap their label in a native `<button>`, which provides
+  Tab focus and Enter/Space. Do not put `role="button"` on the `<th>`: it removes
+  the column-header role, and `aria-sort` is not valid on a button. Data tables
+  have an `sr-only` `<caption>`.
 - Autocomplete inputs follow the combobox pattern (`role="combobox"`,
   `aria-expanded`, `aria-controls`, `aria-activedescendant`); the dropdown is
   `role="listbox"` with `role="option"` items. Chips expose a keyboard-operable
@@ -2705,8 +2707,7 @@ accessibility" step), and is also run by `scripts/pre-push-gate.sh` so a local
 `make gate` matches CI. Two `html-validate:recommended` rules are deliberately
 turned off in the config because they are false positives for this codebase, not
 real defects: `prefer-native-element` (the pages use `role="main"` on a `<div>`
-because the Emby SPA shell already provides the `<main>` landmark, and sortable
-`<th>` headers use `role="button"` rather than a nested native `<button>`) and
+because the Emby SPA shell already provides the `<main>` landmark) and
 `element-permitted-content` (Emby plugin pages legitimately inline a `<style>`
 block inside the page `<div>` fragment).
 
