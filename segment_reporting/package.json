@@ -27,7 +27,7 @@
     "eslint-plugin-no-unsanitized": "^4.1.5",
     "html-validate": "^11.29.0",
     "lefthook": "^2.3.3",
-    "rollup": "^4.70.2",
+    "rollup": "^5.0.4",
     "sharp": "^0.35.6"
   }
 }
